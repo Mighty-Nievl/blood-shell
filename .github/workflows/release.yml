@@ -31,6 +31,7 @@ jobs:
             "blood-shell.exe",
             "blood-shell-watchdog.exe",
             "UPDATE.ps1",
+            "BloodShell-GUI.ps1",
             "install.sh",
             "install.ps1",
             "BUILD-LAPTOP.ps1",
