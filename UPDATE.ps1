@@ -7,7 +7,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-$CurrentVersion = "0.3.0"
+$CurrentVersion = "0.3.1"
 $LogPath = Join-Path $InstallDir "update.log"
 
 function Write-Step {
