@@ -59,11 +59,10 @@ fi
 
 cp -R "$source_dir"/. "$INSTALL_DIR"/
 
-echo "Membangun Blood Shell di $INSTALL_DIR ..."
-(
-  cd "$INSTALL_DIR"
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$INSTALL_DIR/BUILD-LAPTOP.ps1")"
-)
+if [ ! -f "$INSTALL_DIR/blood-shell.exe" ]; then
+  echo "Paket rilis belum berisi blood-shell.exe. Instalasi dibatalkan." >&2
+  exit 1
+fi
 
 echo ""
 echo "Blood Shell $version terpasang di $INSTALL_DIR"
