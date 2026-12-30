@@ -11,76 +11,106 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
 
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "Blood Shell"
-$form.Size = New-Object System.Drawing.Size(460, 230)
-$form.StartPosition = "CenterScreen"
-$form.FormBorderStyle = "FixedDialog"
-$form.MaximizeBox = $false
-$form.MinimizeBox = $false
-$form.TopMost = $true
-$form.BackColor = [System.Drawing.Color]::FromArgb(18, 24, 24)
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Blood Shell" Width="440" Height="270"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="True" Topmost="True">
+  <Border CornerRadius="18" Background="#111A19" BorderBrush="#2C3B38" BorderThickness="1" Padding="28">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
 
-$title = New-Object System.Windows.Forms.Label
+      <StackPanel Grid.Row="0" Orientation="Horizontal">
+        <Border Width="42" Height="42" CornerRadius="12" Background="#D63031">
+          <TextBlock Text="B" Foreground="White" FontFamily="Segoe UI" FontSize="22"
+                     FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+          <TextBlock x:Name="TitleText" Text="Blood Shell" Foreground="#EEF2F0"
+                     FontFamily="Segoe UI" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock x:Name="SubtitleText" Text="Shell Windows yang ringan" Foreground="#8FA39C"
+                     FontFamily="Segoe UI" FontSize="12"/>
+        </StackPanel>
+        <Button x:Name="CloseTopButton" Content="&#x2715;" Width="32" Height="32"
+                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="150,0,0,0"
+                Background="Transparent" Foreground="#8FA39C" BorderThickness="0"
+                FontFamily="Segoe UI" FontSize="13" Cursor="Hand"/>
+      </StackPanel>
+
+      <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,26,0,0" Text="Menyiapkan..."
+                 Foreground="#C9D4D0" FontFamily="Segoe UI" FontSize="13" TextWrapping="Wrap"/>
+
+      <Border Grid.Row="3" Margin="0,14,0,0" Height="8" CornerRadius="4" Background="#24312E">
+        <Border x:Name="ProgressFill" HorizontalAlignment="Left" Width="0" CornerRadius="4" Background="#D63031"/>
+      </Border>
+
+      <Grid Grid.Row="5" Margin="0,18,0,0">
+        <TextBlock x:Name="VersionText" Text="" Foreground="#71847E"
+                   FontFamily="Segoe UI" FontSize="11" VerticalAlignment="Center"/>
+        <Button x:Name="CloseButton" Content="Tutup" Width="92" Height="36"
+                HorizontalAlignment="Right" IsEnabled="False" Cursor="Hand"
+                Background="#24312E" Foreground="#EEF2F0" BorderBrush="#34443F"
+                FontFamily="Segoe UI" FontSize="13"/>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>
+"@
+
+$reader = New-Object System.Xml.XmlNodeReader $xaml
+$window = [Windows.Markup.XamlReader]::Load($reader)
+$title = $window.FindName("TitleText")
+$subtitle = $window.FindName("SubtitleText")
+$status = $window.FindName("StatusText")
+$progress = $window.FindName("ProgressFill")
+$versionText = $window.FindName("VersionText")
+$closeButton = $window.FindName("CloseButton")
+$closeTopButton = $window.FindName("CloseTopButton")
+
 $title.Text = if ($Mode -eq "Update") { "Memperbarui Blood Shell" } else { "Memasang Blood Shell" }
-$title.Font = New-Object System.Drawing.Font("Segoe UI", 16, [System.Drawing.FontStyle]::Bold)
-$title.ForeColor = [System.Drawing.Color]::White
-$title.Location = New-Object System.Drawing.Point(24, 20)
-$title.Size = New-Object System.Drawing.Size(400, 34)
-$form.Controls.Add($title)
-
-$status = New-Object System.Windows.Forms.Label
-$status.Text = "Menyiapkan..."
-$status.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-$status.ForeColor = [System.Drawing.Color]::FromArgb(205, 214, 214)
-$status.Location = New-Object System.Drawing.Point(24, 66)
-$status.Size = New-Object System.Drawing.Size(400, 48)
-$form.Controls.Add($status)
-
-$bar = New-Object System.Windows.Forms.ProgressBar
-$bar.Location = New-Object System.Drawing.Point(24, 126)
-$bar.Size = New-Object System.Drawing.Size(400, 18)
-$bar.Style = "Continuous"
-$bar.Minimum = 0
-$bar.Maximum = 100
-$form.Controls.Add($bar)
-
-$closeButton = New-Object System.Windows.Forms.Button
-$closeButton.Text = "Tutup"
-$closeButton.Location = New-Object System.Drawing.Point(330, 158)
-$closeButton.Size = New-Object System.Drawing.Size(94, 32)
-$closeButton.Enabled = $false
-$closeButton.Add_Click({ $form.Close() })
-$form.Controls.Add($closeButton)
+$subtitle.Text = if ($Mode -eq "Update") { "Versi sekarang $CurrentVersion" } else { "Shell Windows yang ringan" }
+$closeButton.Add_Click({ $window.Close() })
+$closeTopButton.Add_Click({ $window.Close() })
+$window.Add_MouseLeftButtonDown({ $window.DragMove() })
 
 function Set-Progress {
-    param([string]$Text, [int]$Value)
+    param([string]$Text, [double]$Percent)
     $status.Text = $Text
-    $bar.Value = [Math]::Max(0, [Math]::Min(100, $Value))
-    [System.Windows.Forms.Application]::DoEvents()
+    $progress.Width = 382 * ([Math]::Max(0, [Math]::Min(100, $Percent)) / 100)
+    $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::Render)
 }
 
-$script:Done = $false
+$script:Started = $false
 $script:Failed = $false
 
-$form.Add_Shown({
-    if ($script:Done) { return }
-    $script:Done = $true
+$window.Add_ContentRendered({
+    if ($script:Started) { return }
+    $script:Started = $true
     $tempRoot = $null
     try {
-        Set-Progress "Mengecek versi terbaru..." 10
+        Set-Progress "Mengecek versi terbaru..." 12
         $manifest = Invoke-RestMethod -Uri $ManifestUrl -Headers @{ "User-Agent" = "BloodShell-GUI" }
         $latest = [string]$manifest.version
+        $versionText.Text = "Versi $latest"
 
         if ($Mode -eq "Update" -and [version]$latest -le [version]$CurrentVersion) {
-            Set-Progress "Sudah versi terbaru ($CurrentVersion)." 100
+            Set-Progress "Kamu sudah memakai versi terbaru." 100
             $exe = Join-Path $InstallDir "blood-shell.exe"
             if (Test-Path $exe) { Start-Process $exe }
-            $closeButton.Enabled = $true
+            $closeButton.IsEnabled = $true
             return
         }
 
@@ -89,15 +119,15 @@ $form.Add_Shown({
         $zipPath = Join-Path $tempRoot "blood-shell.zip"
         $extractDir = Join-Path $tempRoot "extract"
 
-        Set-Progress "Mengunduh Blood Shell $latest..." 30
+        Set-Progress "Mengunduh Blood Shell $latest..." 34
         Invoke-WebRequest -Uri ([string]$manifest.url) -OutFile $zipPath -Headers @{ "User-Agent" = "BloodShell-GUI" }
 
-        Set-Progress "Memverifikasi SHA-256..." 50
+        Set-Progress "Memverifikasi paket..." 54
         $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
         $expected = ([string]$manifest.sha256).ToLowerInvariant()
         if ($actual -ne $expected) { throw "SHA-256 tidak cocok. Proses dibatalkan." }
 
-        Set-Progress "Mengekstrak paket..." 62
+        Set-Progress "Mengekstrak paket..." 66
         Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
         $sourceRoot = $extractDir
         if (-not (Test-Path (Join-Path $sourceRoot "blood-shell.exe"))) {
@@ -109,11 +139,11 @@ $form.Add_Shown({
         }
 
         if ($Mode -eq "Update") {
-            Set-Progress "Menunggu Blood Shell lama berhenti..." 72
+            Set-Progress "Menunggu Blood Shell lama berhenti..." 76
             for ($i = 0; $i -lt 30; $i++) {
                 if (-not (Get-Process blood-shell -ErrorAction SilentlyContinue)) { break }
                 Start-Sleep -Seconds 1
-                [System.Windows.Forms.Application]::DoEvents()
+                $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::Render)
             }
             if (Get-Process blood-shell -ErrorAction SilentlyContinue) {
                 throw "Blood Shell lama masih berjalan. Tutup dulu, lalu klik Update lagi."
@@ -127,7 +157,7 @@ $form.Add_Shown({
             }
         }
 
-        Set-Progress "Memasang berkas..." 85
+        Set-Progress "Memasang berkas..." 88
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         Get-ChildItem $sourceRoot -Force | ForEach-Object {
             if ($_.Name -notin @("build-laptop.log", "update.log")) {
@@ -135,17 +165,17 @@ $form.Add_Shown({
             }
         }
 
-        Set-Progress "Blood Shell $latest terpasang. Menyalakan..." 100
+        Set-Progress "Selesai. Menyalakan Blood Shell..." 100
         Start-Process (Join-Path $InstallDir "blood-shell.exe")
-        Start-Sleep -Milliseconds 700
-        $form.Close()
+        Start-Sleep -Milliseconds 800
+        $window.Close()
     }
     catch {
         $script:Failed = $true
         $status.Text = "Gagal: $($_.Exception.Message)"
-        $status.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 170)
-        $bar.Value = 0
-        $closeButton.Enabled = $true
+        $status.Foreground = [Windows.Media.Brushes]::LightSalmon
+        $progress.Width = 0
+        $closeButton.IsEnabled = $true
         try {
             $logDir = if (Test-Path $InstallDir) { $InstallDir } else { $HOME }
             $_ | Out-String | Set-Content (Join-Path $logDir "blood-shell-gui-error.log") -Encoding UTF8
@@ -158,5 +188,5 @@ $form.Add_Shown({
     }
 })
 
-[void]$form.ShowDialog()
+[void]$window.ShowDialog()
 if ($script:Failed) { exit 1 }
