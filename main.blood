@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.4"
+const VERSION: str = "0.3.5"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -450,9 +450,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                             }) { mut v =>
                                                 v.on_click(.LaunchApp(i))
                                                 if s.apps[i].image.is_none() {
-                                                    v.icon("app-icon", "doc", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                                                        kind: ui.IconKind.Symbol,
-                                                        tint: ui.IconTint.Color { color: muted },
+                                                    v.icon("app-icon", "🪟", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
+                                                        kind: ui.IconKind.Emoji, pt_size: 30.0,
+                                                        tint: ui.IconTint.Native { alpha: 1.0 },
                                                     })
                                                 } else {
                                                     v.image("app-icon", ui.Size { w: 34.0, h: 34.0 }, s.apps[i].image)
@@ -478,7 +478,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 } else if s.files {
                     v.col("files", ui.Box {
-                        w: .Fixed(920.0), h: .Fixed(560.0), style: panel,
+                        w: .Fixed(980.0), h: .Fixed(600.0), style: panel,
                     }) { mut v =>
                         v.row("files-head", ui.Box {
                             h: .Fixed(64.0), align: .Center, gap: 12.0,
@@ -487,7 +487,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_box("back", "Kembali", .Hug, .Fixed(38.0), quiet, .Back)
                             v.col("files-title", ui.Box { gap: 2.0 }) { mut v =>
                                 v.text("files-heading", if s.place < s.places.len() { s.places[s.place].label } else { "Berkas" }, heading)
-                                v.text("files-path", s.current_path, small)
+                                v.text("files-path", "⌂  ›  ${s.current_path}", small)
                             }
                             v.space()
                             v.text("files-count", "${s.total_entries} item", small)
@@ -504,11 +504,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 pad: ui.Insets.all(14.0),
                                 style: v.style(ui.Style { bg: .Some(raised) }),
                             }) { mut v =>
-                                v.text("places-label", "TEMPAT", small)
+                                v.text("places-label", "Akses cepat", small)
                                 for i in 0..s.places.len() {
                                     v.button_box(
                                         "place-${i}", s.places[i].label, .Fill, .Fixed(42.0),
-                                        if i == s.place { primary } else { quiet }, .Place(i),
+                                        if i == s.place { v.style(ui.Style { bg: .Some(ui.Color.srgb(55,55,55,1.0)), color: .Some(ink), radius: 6.0, pad: ui.Insets.xy(12.0,8.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }) } else { quiet }, .Place(i),
                                     )
                                 }
                                 v.space()
@@ -520,7 +520,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 v.row("columns", ui.Box { pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
                                     v.text("col-name", "Nama", small)
                                     v.space()
-                                    v.text("col-meta", "Jenis dan ukuran", small)
+                                    v.text("col-meta", "Jenis        Ukuran", small)
                                 }
                                 v.scroll("file-list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                                     if s.entries.is_empty() {
@@ -528,16 +528,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                     }
                                     for i in 0..s.entries.len() {
                                         let row_style = v.style(ui.Style {
-                                            bg: .Some(if i == s.selected { accent_soft } else { surface }),
+                                            bg: .Some(if i == s.selected { ui.Color.srgb(55, 55, 55, 1.0) } else { surface }),
                                             hover_bg: .Some(raised), radius: 10.0,
                                             pad: ui.Insets.xy(12.0, 10.0),
                                         })
-                                        v.row_ix(i, ui.Box { h: .Fixed(48.0), align: .Center, style: row_style }) { mut v =>
+                                        v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, style: row_style }) { mut v =>
                                             v.on_click(.Select(i))
                                             if s.entries[i].image.is_none() {
-                                                v.icon("file-icon", if s.entries[i].is_dir { "folder" } else { "doc" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
-                                                    kind: ui.IconKind.Symbol,
-                                                    tint: ui.IconTint.Color { color: muted },
+                                                v.icon("file-icon", if s.entries[i].is_dir { "📁" } else { "📄" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
+                                                    kind: ui.IconKind.Emoji, pt_size: 22.0,
+                                                    tint: ui.IconTint.Native { alpha: 1.0 },
                                                 })
                                             } else {
                                                 v.image("file-icon", ui.Size { w: 26.0, h: 26.0 }, s.entries[i].image)
@@ -579,12 +579,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("taskbar", ui.Box { h: .Fixed(58.0), align: .Center, gap: 8.0, style: bar }) { mut v =>
             v.space()
             v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)
-            v.button_box("task-files", "Berkas", .Hug, .Fixed(42.0), quiet, .ToggleFiles)
+            v.button_box("task-search", "🔍  Cari", .Fixed(150.0), .Fixed(36.0), quiet, .ToggleLauncher)
+            v.button_box("task-files", "📁", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleFiles)
             let shown_windows = if s.windows.len() > 8 { 8 } else { s.windows.len() }
             for i in 0..shown_windows {
                 v.button_box(
-                    "window-${i}", short_title(s.windows[i].title), .Hug, .Fixed(42.0),
-                    if s.windows[i].active { primary } else { quiet },
+                    "window-${i}", "🪟", .Fixed(44.0), .Fixed(42.0),
+                    if s.windows[i].active { v.style(ui.Style { bg: .Some(raised), color: .Some(ink), radius: 6.0, border_w: 2.0, border: .Some(accent) }) } else { quiet },
                     .ActivateWindow(s.windows[i].handle),
                 )
             }
@@ -595,7 +596,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.status.battery >= 0 {
                         "Baterai ${s.status.battery}%${if s.status.ac { " · AC" } else { "" }}   ${s.status.date}   ${s.status.time}"
                     } else if s.status.ac {
-                        "Daya AC   ${s.status.date}   ${s.status.time}"
+                        "🔋  🔊  📶   ${s.status.time}\n${s.status.date}"
                     } else {
                         "${s.status.date}   ${s.status.time}"
                     }
