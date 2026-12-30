@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.4.0"
+const VERSION: str = "0.4.1"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -34,10 +34,11 @@ pub enum Msg {
     Refresh, Back, OpenSelected, LaunchApp(u64), ActivateWindow(u64),
     CloseWindow(u64), RestoreExplorer, ToggleHidden, Update, Search(ui.FieldChange), Quit,
     ContextDesktop, ContextFile(u64), ContextApp(u64), CloseContext, ContextOpen, ContextExplorer,
-    Panel(u64), FileAction(u32), Paste, PinApp, AllApps, NewTab, Tab(u64), OpenUri(str), Power(u32), Snap(u32)
+    Panel(u64), FileAction(u32), RenameField(ui.FieldChange), RenameApply, PowerMenu, Paste, PinApp, AllApps, NewTab, Tab(u64), OpenUri(str), Power(u32), Snap(u32)
 }
 
 priv fn search_changed(move change: ui.FieldChange) -> Msg { .Search(change) }
+priv fn rename_changed(move change: ui.FieldChange) -> Msg { .RenameField(change) }
 
 pub struct State {
     launcher: bool = false
@@ -67,11 +68,13 @@ pub struct State {
     all_apps: bool = false
     tabs: Vec<str> = []
     recent: Vec<str> = []
+    rename: ui.TextField = ui.TextField {}
+    power_menu: bool = false
 }
 
 priv fn short_title(title: str) -> str {
-    if title.len() <= 24 { return title.clone() }
-    let at = title.floor_char_boundary(21)
+    if title.len() <= 13 { return title.clone() }
+    let at = title.floor_char_boundary(12)
     "${title[0..at]}…"
 }
 
@@ -258,11 +261,22 @@ priv fn refresh(mut s: State) needs { win32.Win32Sys, std.sys.Env, std.sys.Fs, s
     let _ = heartbeat()
 }
 
+priv fn pin_file() -> str needs { std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
+    std.path.join(local, "BloodShell\\pinned.txt")
+}
+priv fn save_pins(s: State) needs { std.sys.Env, std.sys.Fs } {
+    let text = ""
+    for name in s.pinned { text = "${text}${name}\n" }
+    let _ = try { std.sys.write_text(pin_file(), text)? } catch { std.sys.IoError { .. } => () }
+}
 priv fn initial_state() -> State needs {
     win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock
 } {
     let home = home_dir()
     let s = State { home: home.clone(), places: make_places(home), apps: load_apps() }
+    let pin_text = try { std.sys.Fs.read_text(pin_file())? } catch { _ => "" }
+    for line in pin_text.lines() { if !line.is_empty() { s.pinned.push(line.clone()) } }
     let started = win32.start()
     if !started && std.os.target() is .Windows {
         s.notice = "Jembatan Win32 gagal mulai. Antarmuka tetap bisa dipakai."
@@ -358,6 +372,18 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
             if kind == 1 { s.files = true; s.launcher = false }
         }
         .ContextExplorer => { s.context_kind = 0; let _ = win32.start_explorer() }
+        .RenameField(change) => { let _ = s.rename.apply_change(change) }
+        .RenameApply => {
+            if s.context_index < s.entries.len() && !s.rename.value.is_empty() {
+                let old = s.entries[s.context_index].path.clone()
+                let dest = std.path.join(s.current_path.clone(), s.rename.value.clone())
+                let _ = win32.action(7, old, dest)
+                s.rename = ui.TextField {}
+                s.context_kind = 0
+                load_entries(mut s, s.current_path.clone())
+            }
+        }
+        .PowerMenu => s.power_menu = !s.power_menu
         .Panel(i) => { s.panel = if s.panel == i { 0 } else { i }; s.launcher = false; s.files = false }
         .AllApps => s.all_apps = !s.all_apps
         .PinApp => {
@@ -370,6 +396,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
                 } else { s.pinned.push(name) }
             }
             s.context_kind = 0
+            save_pins(s)
         }
         .FileAction(code) => {
             s.context_kind = 0
@@ -510,7 +537,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                         } else {
                                             let i = found[at]
                                             v.col_ix(at, ui.Box {
-                                                w: .Fill, h: .Fixed(88.0), align: .Center, justify: .Center,
+                                                w: .Fixed(92.0), h: .Fixed(88.0), align: .Center, justify: .Center,
                                                 gap: 8.0, pad: ui.Insets.all(8.0),
                                                 style: v.style(ui.Style {
                                                     bg: .Some(surface), hover_bg: .Some(raised),
@@ -537,14 +564,19 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         if !s.notice.is_empty() {
                             v.text("launcher-notice", s.notice, small)
                         }
+                        if s.power_menu {
+                            v.row("power-menu", ui.Box { justify: .End, gap: 6.0 }) { mut v =>
+                                v.button_box("lock", "Kunci", .Hug, .Fixed(34.0), quiet, .Power(8))
+                                v.button_box("sleep", "Tidur", .Hug, .Fixed(34.0), quiet, .Power(9))
+                                v.button_box("restart", "Mulai ulang", .Hug, .Fixed(34.0), quiet, .Power(10))
+                                v.button_box("power-off", "Matikan", .Hug, .Fixed(34.0), quiet, .Power(11))
+                            }
+                        }
                         v.row("launcher-foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             v.text("user", "👤  Rezal", heading)
                             v.space()
                             v.button_box("update", "Update", .Hug, .Fixed(36.0), quiet, .Update)
-                            v.button_box("lock", "Kunci", .Hug, .Fixed(36.0), quiet, .Power(8))
-                            v.button_box("sleep", "Tidur", .Hug, .Fixed(36.0), quiet, .Power(9))
-                            v.button_box("restart", "Mulai ulang", .Hug, .Fixed(36.0), quiet, .Power(10))
-                            v.button_box("shutdown", "⏻", .Hug, .Fixed(36.0), quiet, .Power(11))
+                            v.button_box("shutdown", "⏻", .Hug, .Fixed(36.0), quiet, .PowerMenu)
                             v.button_box("quit", "Keluar", .Hug, .Fixed(38.0), quiet, .Quit)
                         }
                     }
@@ -603,7 +635,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 v.row("columns", ui.Box { pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
                                     v.text("col-name", "Nama", small)
                                     v.space()
-                                    v.text("col-meta", "Jenis        Ukuran", small)
+                                    v.text("col-kind", "Jenis", small)
+                                    v.text("col-size", "Ukuran", small)
                                 }
                                 v.scroll("file-list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                                     if s.entries.is_empty() {
@@ -705,7 +738,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.context_kind == 2 {
                         v.button_box("ctx-copy", "Salin", .Fill, .Fixed(36.0), quiet, .FileAction(20))
                         v.button_box("ctx-cut", "Potong", .Fill, .Fixed(36.0), quiet, .FileAction(21))
-                        v.button_box("ctx-rename", "Ganti nama jadi salinan", .Fill, .Fixed(36.0), quiet, .FileAction(22))
+                        v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { h: .Fixed(38.0), style: quiet }, rename_changed)
+                        v.button_box("ctx-rename", "Ganti nama", .Fill, .Fixed(36.0), quiet, .RenameApply)
                         v.button_box("ctx-path", "Salin jalur", .Fill, .Fixed(36.0), quiet, .FileAction(1))
                         v.button_box("ctx-delete", "Hapus ke Recycle Bin", .Fill, .Fixed(36.0), quiet, .FileAction(2))
                         v.button_box("ctx-props", "Properti", .Fill, .Fixed(36.0), quiet, .FileAction(3))
