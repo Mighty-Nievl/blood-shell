@@ -1,6 +1,6 @@
 Package {
     name: "blood_shell"
-    version: "0.3.5"
+    version: "0.3.6"
     entry: "blood_shell.main"
     toolchain: "0.0.27"
     windows: Windows {

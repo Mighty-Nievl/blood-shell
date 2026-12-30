@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.5"
+const VERSION: str = "0.3.6"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -394,7 +394,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         v.on_click(if item == 0 { .ToggleFiles } else if item == 1 { .ToggleLauncher } else if item == 2 { .ToggleTheme } else { .RestoreExplorer })
                         v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
                             kind: ui.IconKind.Emoji, pt_size: 30.0,
-                            tint: ui.IconTint.Color { color: ink },
+                            tint: ui.IconTint.Native { alpha: 1.0 },
                         })
                         v.text("label", label, small)
                     }
@@ -441,8 +441,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                         } else {
                                             let i = found[at]
                                             v.col_ix(at, ui.Box {
-                                                w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center,
-                                                gap: 7.0, pad: ui.Insets.all(10.0),
+                                                w: .Fill, h: .Fixed(88.0), align: .Center, justify: .Center,
+                                                gap: 8.0, pad: ui.Insets.all(8.0),
                                                 style: v.style(ui.Style {
                                                     bg: .Some(surface), hover_bg: .Some(raised),
                                                     radius: 6.0,
@@ -458,7 +458,6 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                                     v.image("app-icon", ui.Size { w: 34.0, h: 34.0 }, s.apps[i].image)
                                                 }
                                                 v.text("app-name", short_title(s.apps[i].name), body)
-                                                v.text("app-source", s.apps[i].source, small)
                                             }
                                         }
                                     }
@@ -469,10 +468,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.text("launcher-notice", s.notice, small)
                         }
                         v.row("launcher-foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("user", "Rezal · Blood Shell $VERSION", heading)
+                            v.text("user", "👤  Rezal", heading)
                             v.space()
-                            v.button_box("update", "Update", .Hug, .Fixed(38.0), primary, .Update)
-                            v.button_box("restore-explorer", "Nyalakan Explorer", .Hug, .Fixed(38.0), quiet, .RestoreExplorer)
+                            v.button_box("update", "Update", .Hug, .Fixed(36.0), quiet, .Update)
+                            v.button_box("restore-explorer", "⏻", .Hug, .Fixed(38.0), quiet, .RestoreExplorer)
                             v.button_box("quit", "Keluar", .Hug, .Fixed(38.0), quiet, .Quit)
                         }
                     }
