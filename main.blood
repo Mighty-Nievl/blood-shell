@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.3.1"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -12,6 +12,7 @@ pub struct Place {
 pub struct FileEntry {
     name: str = ""
     path: str = ""
+    icon: str = ""
     meta: str = ""
     is_dir: bool = false
     hidden: bool = false
@@ -20,6 +21,7 @@ pub struct FileEntry {
 pub struct AppEntry {
     name: str = ""
     path: str = ""
+    icon: str = ""
     source: str = ""
 }
 
@@ -91,7 +93,7 @@ priv fn insert_app(mut apps: Vec<AppEntry>, move app: AppEntry) {
     }
 }
 
-priv fn scan_apps(mut apps: Vec<AppEntry>, dir: str, source: str, depth: u64) needs { std.sys.Fs } {
+priv fn scan_apps(mut apps: Vec<AppEntry>, dir: str, source: str, depth: u64) needs { std.sys.Fs, win32.Win32Sys } {
     if depth > 4 || apps.len() >= MAX_APPS { return }
     let listed = try { std.sys.Fs.list(dir)? } catch {
         std.sys.IoError { .. } => return
@@ -104,13 +106,13 @@ priv fn scan_apps(mut apps: Vec<AppEntry>, dir: str, source: str, depth: u64) ne
         } else if lower(entry.name).ends_with(".lnk") {
             let name = strip_ext(entry.name)
             if app_wanted(name) {
-                insert_app(mut apps, AppEntry { name, path: full, source: source.clone() })
+                insert_app(mut apps, AppEntry { name, path: full.clone(), icon: win32.resolve_icon(full), source: source.clone() })
             }
         }
     }
 }
 
-priv fn load_apps() -> Vec<AppEntry> needs { std.sys.Env, std.sys.Fs } {
+priv fn load_apps() -> Vec<AppEntry> needs { std.sys.Env, std.sys.Fs, win32.Win32Sys } {
     let apps: Vec<AppEntry> = []
     let appdata = std.sys.Env.var("APPDATA") ?? ""
     if !appdata.is_empty() {
@@ -121,9 +123,9 @@ priv fn load_apps() -> Vec<AppEntry> needs { std.sys.Env, std.sys.Fs } {
         scan_apps(mut apps, std.path.join(program_data, "Microsoft\\Windows\\Start Menu\\Programs"), "Sistem", 0)
     }
     if apps.is_empty() {
-        insert_app(mut apps, AppEntry { name: "Terminal", path: "wt.exe", source: "Bawaan" })
-        insert_app(mut apps, AppEntry { name: "Pengaturan", path: "ms-settings:", source: "Bawaan" })
-        insert_app(mut apps, AppEntry { name: "Catatan", path: "notepad.exe", source: "Bawaan" })
+        insert_app(mut apps, AppEntry { name: "Terminal", path: "wt.exe", icon: "wt.exe", source: "Bawaan" })
+        insert_app(mut apps, AppEntry { name: "Pengaturan", path: "ms-settings:", icon: "ms-settings:", source: "Bawaan" })
+        insert_app(mut apps, AppEntry { name: "Catatan", path: "notepad.exe", icon: "notepad.exe", source: "Bawaan" })
     }
     apps
 }
@@ -170,7 +172,7 @@ priv fn insert_entry(mut entries: Vec<FileEntry>, move entry: FileEntry) {
     }
 }
 
-priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs } {
+priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs, win32.Win32Sys } {
     s.current_path = path.clone()
     s.selected = 0
     s.entries = []
@@ -183,7 +185,7 @@ priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs } {
     }
     for entry in listed {
         let junction = entry.kind is .Symlink
-        if !s.show_hidden && (entry.hidden || junction) { continue }
+        if !s.show_hidden && (entry.hidden || junction || entry.name.starts_with(".")) { continue }
         s.total_entries += 1
         if s.entries.len() >= MAX_ENTRIES { continue }
         let full = std.path.join(path, entry.name)
@@ -200,7 +202,8 @@ priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs } {
         }
         insert_entry(mut s.entries, FileEntry {
             name: entry.name.clone(),
-            path: full,
+            path: full.clone(),
+            icon: win32.resolve_icon(full),
             meta: if entry.hidden { "$meta · tersembunyi" } else { meta },
             is_dir,
             hidden: entry.hidden,
@@ -380,13 +383,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     let label = if item == 0 { "Berkas" } else if item == 1 { "Aplikasi" } else if item == 2 {
                         if s.dark { "Terang" } else { "Gelap" }
                     } else { "Explorer" }
-                    let glyph = if item == 0 { "folder" } else if item == 1 { "grid" } else if item == 2 { "sun.max" } else { "window" }
+                    let glyph = if item == 0 { "📁" } else if item == 1 { "🗂️" } else if item == 2 { "☀️" } else { "🪟" }
                     v.col_ix(item, ui.Box {
                         h: .Fixed(82.0), align: .Center, justify: .Center, gap: 6.0, style: desktop_icon,
                     }) { mut v =>
                         v.on_click(if item == 0 { .ToggleFiles } else if item == 1 { .ToggleLauncher } else if item == 2 { .ToggleTheme } else { .RestoreExplorer })
                         v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                            kind: ui.IconKind.Symbol, pt_size: 30.0,
+                            kind: ui.IconKind.Emoji, pt_size: 30.0,
                             tint: ui.IconTint.Color { color: ink },
                         })
                         v.text("label", label, small)
@@ -442,7 +445,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                                 }),
                                             }) { mut v =>
                                                 v.on_click(.LaunchApp(i))
-                                                v.icon("app-icon", s.apps[i].path, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
+                                                v.icon("app-icon", s.apps[i].icon, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
                                                     kind: ui.IconKind.File,
                                                     tint: ui.IconTint.Native { alpha: 1.0 },
                                                 })
@@ -523,7 +526,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                         })
                                         v.row_ix(i, ui.Box { h: .Fixed(48.0), align: .Center, style: row_style }) { mut v =>
                                             v.on_click(.Select(i))
-                                            v.icon("file-icon", s.entries[i].path, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
+                                            v.icon("file-icon", s.entries[i].icon, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
                                                 kind: ui.IconKind.File,
                                                 tint: ui.IconTint.Native { alpha: 1.0 },
                                             })
