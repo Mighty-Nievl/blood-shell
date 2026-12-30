@@ -7,8 +7,17 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-$CurrentVersion = "0.3.1"
+$CurrentVersion = "0.3.2"
 $LogPath = Join-Path $InstallDir "update.log"
+$GuiScript = Join-Path $InstallDir "BloodShell-GUI.ps1"
+if (Test-Path $GuiScript) {
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+        "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+        "-File", $GuiScript, "-Mode", "Update", "-InstallDir", $InstallDir,
+        "-CurrentVersion", $CurrentVersion, "-ManifestUrl", $ManifestUrl
+    )
+    return
+}
 
 function Write-Step {
     param([string]$Text)
