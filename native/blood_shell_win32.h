@@ -24,6 +24,7 @@ void blood_shell_win32_result_free(uint64_t token);
 int32_t blood_shell_win32_activate_window(uint64_t hwnd);
 int32_t blood_shell_win32_close_window(uint64_t hwnd);
 int32_t blood_shell_win32_open_path(const uint8_t *path, uint64_t path_len);
+int32_t blood_shell_win32_resolve_icon(const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len);
 int32_t blood_shell_win32_launch_update(void);
 int32_t blood_shell_win32_start_explorer(void);
 int32_t blood_shell_win32_explorer_running(void);
