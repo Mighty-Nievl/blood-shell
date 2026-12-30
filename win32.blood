@@ -13,6 +13,11 @@ pub extern service Win32Sys {
     fn activate_window(hwnd: u64) -> i32 = "blood_shell_win32_activate_window"
     fn close_window(hwnd: u64) -> i32 = "blood_shell_win32_close_window"
     fn open_path(path: [u8]) -> i32 = "blood_shell_win32_open_path"
+    fn resolve_icon(
+        path: [u8],
+        mut out_token: u64,
+        mut out_len: u64,
+    ) -> i32 = "blood_shell_win32_resolve_icon"
     fn launch_update() -> i32 = "blood_shell_win32_launch_update"
     fn start_explorer() -> i32 = "blood_shell_win32_start_explorer"
     fn explorer_running() -> i32 = "blood_shell_win32_explorer_running"
@@ -130,6 +135,14 @@ pub fn close(handle: u64) -> bool needs { Win32Sys } {
 
 pub fn open_path(path: str) -> bool needs { Win32Sys } {
     Win32Sys.open_path(path) == 0
+}
+
+pub fn resolve_icon(path: str) -> str needs { Win32Sys } {
+    let token: u64 = 0
+    let len: u64 = 0
+    if Win32Sys.resolve_icon(path, mut token, mut len) != 0 { return path.clone() }
+    let resolved = copy_result(token, len)
+    if resolved.is_empty() { path.clone() } else { resolved }
 }
 
 pub fn launch_update() -> bool needs { Win32Sys } {
