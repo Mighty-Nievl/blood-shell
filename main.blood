@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.2"
+const VERSION: str = "0.3.3"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -16,12 +16,14 @@ pub struct FileEntry {
     meta: str = ""
     is_dir: bool = false
     hidden: bool = false
+    image: ui.ImageId = ui.ImageId.none()
 }
 
 pub struct AppEntry {
     name: str = ""
     path: str = ""
     icon: str = ""
+    image: ui.ImageId = ui.ImageId.none()
     source: str = ""
 }
 
@@ -53,6 +55,7 @@ pub struct State {
     show_hidden: bool = false
     status: win32.Status = win32.Status {}
     notice: str = ""
+    icons_dirty: bool = true
 }
 
 priv fn short_title(title: str) -> str {
@@ -177,6 +180,7 @@ priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs, win32.Win32Sys
     s.selected = 0
     s.entries = []
     s.total_entries = 0
+    s.icons_dirty = true
     let listed = try { std.sys.Fs.list(path)? } catch {
         std.sys.IoError { .. } => {
             s.notice = "Folder tidak bisa dibuka: $path"
@@ -445,10 +449,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                                 }),
                                             }) { mut v =>
                                                 v.on_click(.LaunchApp(i))
-                                                v.icon("app-icon", s.apps[i].icon, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                                                    kind: ui.IconKind.File,
-                                                    tint: ui.IconTint.Native { alpha: 1.0 },
-                                                })
+                                                if s.apps[i].image.is_none() {
+                                                    v.icon("app-icon", "doc", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
+                                                        kind: ui.IconKind.Symbol,
+                                                        tint: ui.IconTint.Color { color: muted },
+                                                    })
+                                                } else {
+                                                    v.image("app-icon", ui.Size { w: 34.0, h: 34.0 }, s.apps[i].image)
+                                                }
                                                 v.text("app-name", short_title(s.apps[i].name), body)
                                                 v.text("app-source", s.apps[i].source, small)
                                             }
@@ -526,10 +534,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                         })
                                         v.row_ix(i, ui.Box { h: .Fixed(48.0), align: .Center, style: row_style }) { mut v =>
                                             v.on_click(.Select(i))
-                                            v.icon("file-icon", s.entries[i].icon, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
-                                                kind: ui.IconKind.File,
-                                                tint: ui.IconTint.Native { alpha: 1.0 },
-                                            })
+                                            if s.entries[i].image.is_none() {
+                                                v.icon("file-icon", if s.entries[i].is_dir { "folder" } else { "doc" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
+                                                    kind: ui.IconKind.Symbol,
+                                                    tint: ui.IconTint.Color { color: muted },
+                                                })
+                                            } else {
+                                                v.image("file-icon", ui.Size { w: 26.0, h: 26.0 }, s.entries[i].image)
+                                            }
                                             v.text("name", s.entries[i].name, body)
                                             v.space()
                                             v.text("meta", s.entries[i].meta, small)
@@ -653,6 +665,31 @@ priv fn cli() -> Option<u8> needs {
     .None
 }
 
+priv fn upload_icons(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
+    win32.Win32Sys, ui.WindowHost
+} {
+    if !s.icons_dirty { return }
+    let uploaded = runner.with_window(.Main, { mut sh =>
+        for i in 0..s.apps.len() {
+            if s.apps[i].image.is_none() {
+                let px = win32.icon_rgba(s.apps[i].icon)
+                if px.len() == 48 * 48 * 4 {
+                    s.apps[i].image = sh.upload_image(px.view_of(), 48, 48)
+                }
+            }
+        }
+        for i in 0..s.entries.len() {
+            if s.entries[i].image.is_none() {
+                let px = win32.icon_rgba(s.entries[i].icon)
+                if px.len() == 48 * 48 * 4 {
+                    s.entries[i].image = sh.upload_image(px.view_of(), 48, 48)
+                }
+            }
+        }
+    })
+    if uploaded { s.icons_dirty = false }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, win32.Win32Sys } {
         if cli() is .Some(code) { return code }
@@ -665,7 +702,9 @@ pub fn main() -> u8 {
             shell_decl,
             draw_window,
             { mut s, move msg, mut cmds => { handle(mut s, move msg, mut cmds) } },
-        ) {}
+        ) {
+            upload_icons(mut state, mut runner)
+        }
         win32.stop()
         0
     }
