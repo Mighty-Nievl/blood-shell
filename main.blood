@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.6"
+const VERSION: str = "0.3.7"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -32,7 +32,8 @@ pub struct AppEntry {
 pub enum Msg {
     ToggleLauncher, ToggleFiles, ClosePanel, Place(u64), Select(u64), ToggleTheme,
     Refresh, Back, OpenSelected, LaunchApp(u64), ActivateWindow(u64),
-    CloseWindow(u64), RestoreExplorer, ToggleHidden, Update, Search(ui.FieldChange), Quit
+    CloseWindow(u64), RestoreExplorer, ToggleHidden, Update, Search(ui.FieldChange), Quit,
+    ContextDesktop, ContextFile(u64), ContextApp(u64), CloseContext, ContextOpen, ContextExplorer
 }
 
 priv fn search_changed(move change: ui.FieldChange) -> Msg { .Search(change) }
@@ -56,6 +57,8 @@ pub struct State {
     status: win32.Status = win32.Status {}
     notice: str = ""
     icons_dirty: bool = true
+    context_kind: u64 = 0
+    context_index: u64 = 0
 }
 
 priv fn short_title(title: str) -> str {
@@ -334,6 +337,19 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
             }
             refresh(mut s)
         }
+        .ContextDesktop => { s.context_kind = 1 }
+        .ContextFile(i) => { s.context_kind = 2; s.context_index = i; s.selected = i }
+        .ContextApp(i) => { s.context_kind = 3; s.context_index = i }
+        .CloseContext => s.context_kind = 0
+        .ContextOpen => {
+            let kind = s.context_kind
+            let index = s.context_index
+            s.context_kind = 0
+            if kind == 2 { open_entry(mut s, index) }
+            if kind == 3 && index < s.apps.len() { let _ = win32.open_path(s.apps[index].path); s.launcher = false }
+            if kind == 1 { s.files = true; s.launcher = false }
+        }
+        .ContextExplorer => { s.context_kind = 0; let _ = win32.start_explorer() }
         .Quit => cmds.quit()
     }
 }
@@ -382,6 +398,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("desktop", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets.all(22.0) }) { mut v =>
+            v.on_right_click(.ContextDesktop)
             v.col("desktop-icons", ui.Box { w: .Fixed(104.0), gap: 8.0 }) { mut v =>
                 for item in 0..4u64 {
                     let label = if item == 0 { "Berkas" } else if item == 1 { "Aplikasi" } else if item == 2 {
@@ -449,6 +466,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                                 }),
                                             }) { mut v =>
                                                 v.on_click(.LaunchApp(i))
+                                                v.on_right_click(.ContextApp(i))
                                                 if s.apps[i].image.is_none() {
                                                     v.icon("app-icon", "🪟", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
                                                         kind: ui.IconKind.Emoji, pt_size: 30.0,
@@ -533,6 +551,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                         })
                                         v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, style: row_style }) { mut v =>
                                             v.on_click(.Select(i))
+                                            v.on_right_click(.ContextFile(i))
                                             if s.entries[i].image.is_none() {
                                                 v.icon("file-icon", if s.entries[i].is_dir { "📁" } else { "📄" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
                                                     kind: ui.IconKind.Emoji, pt_size: 22.0,
@@ -575,6 +594,18 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
 
+        if s.context_kind != 0 {
+            v.row("context-wrap", ui.Box { align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+                v.col("context-menu", ui.Box { w: .Fixed(280.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel }) { mut v =>
+                    v.text("context-title", if s.context_kind == 2 && s.context_index < s.entries.len() { s.entries[s.context_index].name } else if s.context_kind == 3 && s.context_index < s.apps.len() { s.apps[s.context_index].name } else { "Desktop" }, heading)
+                    v.button_box("ctx-open", "Buka", .Fill, .Fixed(36.0), quiet, .ContextOpen)
+                    v.button_box("ctx-explorer", "Buka Explorer Windows", .Fill, .Fixed(36.0), quiet, .ContextExplorer)
+                    v.button_box("ctx-theme", if s.dark { "Tema terang" } else { "Tema gelap" }, .Fill, .Fixed(36.0), quiet, .ToggleTheme)
+                    v.button_box("ctx-update", "Periksa update", .Fill, .Fixed(36.0), quiet, .Update)
+                    v.button_box("ctx-close", "Tutup menu", .Fill, .Fixed(36.0), quiet, .CloseContext)
+                }
+            }
+        }
         v.row("taskbar", ui.Box { h: .Fixed(58.0), align: .Center, gap: 8.0, style: bar }) { mut v =>
             v.space()
             v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)

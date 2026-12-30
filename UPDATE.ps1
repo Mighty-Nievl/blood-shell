@@ -7,7 +7,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-$CurrentVersion = "0.3.6"
+$CurrentVersion = "0.3.7"
 $LogPath = Join-Path $InstallDir "update.log"
 $GuiScript = Join-Path $InstallDir "BloodShell-GUI.ps1"
 if (Test-Path $GuiScript) {
