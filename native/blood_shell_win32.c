@@ -334,13 +334,13 @@ int32_t blood_shell_win32_launch_update(void) {
     *slash = 0;
     wchar_t script[MAX_PATH];
     wchar_t args[4096];
-    if (_snwprintf(script, MAX_PATH, L"%s\\UPDATE.ps1", exe_path) < 0) return -3;
+    if (_snwprintf(script, MAX_PATH, L"%s\\BloodShell-GUI.ps1", exe_path) < 0) return -3;
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -ExecutionPolicy Bypass -File \"%s\" -InstallDir \"%s\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.3.2\"",
             script, exe_path) < 0) return -3;
-    HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_SHOWNORMAL);
+    HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
 }
 
@@ -443,6 +443,118 @@ int32_t blood_shell_win32_shell_registry(
     return result;
 }
 
+
+static uint32_t bs_crc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xedb88320u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return crc ^ 0xffffffffu;
+}
+static void bs_put_u32(FILE *f, uint32_t v) {
+    uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+    fwrite(b, 1, 4, f);
+}
+static void bs_png_chunk(FILE *f, const char *type, const uint8_t *data, size_t len) {
+    bs_put_u32(f, (uint32_t)len);
+    fwrite(type, 1, 4, f);
+    if (len) fwrite(data, 1, len, f);
+    uint8_t *crc_data = (uint8_t *)malloc(len + 4);
+    if (!crc_data) return;
+    memcpy(crc_data, type, 4);
+    if (len) memcpy(crc_data + 4, data, len);
+    bs_put_u32(f, bs_crc32(crc_data, len + 4));
+    free(crc_data);
+}
+static bool bs_write_icon_png(HICON icon, const wchar_t *out_path) {
+    const int size = 48;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bitmap || !bits) { DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    memset(bits, 0, (size_t)size * size * 4);
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    size_t raw_len = (size_t)size * (1 + size * 4);
+    uint8_t *raw = (uint8_t *)malloc(raw_len);
+    if (!raw) { SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
+    uint8_t *src = (uint8_t *)bits;
+    for (int y = 0; y < size; y++) {
+        uint8_t *row = raw + (size_t)y * (1 + size * 4);
+        row[0] = 0;
+        for (int x = 0; x < size; x++) {
+            uint8_t *px = src + ((size_t)y * size + x) * 4;
+            uint8_t *out = row + 1 + x * 4;
+            out[0] = px[2]; out[1] = px[1]; out[2] = px[0];
+            out[3] = px[3] ? px[3] : ((px[0] || px[1] || px[2]) ? 255 : 0);
+        }
+    }
+    FILE *f = _wfopen(out_path, L"wb");
+    if (!f) { free(raw); SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
+    static const uint8_t sig[8] = {137,80,78,71,13,10,26,10};
+    fwrite(sig, 1, 8, f);
+    uint8_t ihdr[13] = {0,0,0,48,0,0,0,48,8,6,0,0,0};
+    bs_png_chunk(f, "IHDR", ihdr, sizeof(ihdr));
+    size_t zcap = raw_len + 64;
+    uint8_t *z = (uint8_t *)malloc(zcap);
+    size_t zlen = 0;
+    if (z) {
+        z[zlen++] = 0x78; z[zlen++] = 0x01;
+        size_t offset = 0;
+        while (offset < raw_len) {
+            size_t block = raw_len - offset > 65535 ? 65535 : raw_len - offset;
+            z[zlen++] = offset + block >= raw_len ? 1 : 0;
+            z[zlen++] = (uint8_t)block; z[zlen++] = (uint8_t)(block >> 8);
+            uint16_t nblock = (uint16_t)~(uint16_t)block;
+            z[zlen++] = (uint8_t)nblock; z[zlen++] = (uint8_t)(nblock >> 8);
+            memcpy(z + zlen, raw + offset, block); zlen += block; offset += block;
+        }
+        uint32_t a = 1, b = 0;
+        for (size_t i = 0; i < raw_len; i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; }
+        uint32_t adler = (b << 16) | a;
+        z[zlen++] = (uint8_t)(adler >> 24); z[zlen++] = (uint8_t)(adler >> 16);
+        z[zlen++] = (uint8_t)(adler >> 8); z[zlen++] = (uint8_t)adler;
+        bs_png_chunk(f, "IDAT", z, zlen);
+        free(z);
+    }
+    bs_png_chunk(f, "IEND", NULL, 0);
+    fclose(f);
+    free(raw);
+    SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen);
+    return true;
+}
+static bool bs_extract_icon_png(const wchar_t *source, wchar_t *out, size_t out_chars) {
+    wchar_t local[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%s\\BloodShell\\icons", local);
+    CreateDirectoryW(local, NULL);
+    wchar_t parent[MAX_PATH];
+    _snwprintf(parent, MAX_PATH, L"%s\\BloodShell", local);
+    CreateDirectoryW(parent, NULL);
+    CreateDirectoryW(dir, NULL);
+    uint32_t hash = 2166136261u;
+    for (const wchar_t *p = source; *p; p++) { hash ^= (uint32_t)*p; hash *= 16777619u; }
+    _snwprintf(out, out_chars, L"%s\\%08x.png", dir, hash);
+    if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return true;
+    SHFILEINFOW info = {0};
+    DWORD_PTR ok = SHGetFileInfoW(source, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON);
+    if (!ok || !info.hIcon) return false;
+    bool written = bs_write_icon_png(info.hIcon, out);
+    DestroyIcon(info.hIcon);
+    return written;
+}
+
 int32_t blood_shell_win32_resolve_icon(
     const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
 ) {
@@ -486,6 +598,11 @@ int32_t blood_shell_win32_resolve_icon(
         if (init == S_OK || init == S_FALSE) CoUninitialize();
     }
     free(wide);
+    wchar_t png[MAX_PATH * 2];
+    if (bs_extract_icon_png(answer, png, sizeof(png) / sizeof(png[0]))) {
+        wcsncpy(answer, png, sizeof(answer) / sizeof(answer[0]) - 1);
+        answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
+    }
     BsBuffer out = {0};
     bs_buffer_append_utf16(&out, answer);
     int32_t result = out.failed ? -3 : bs_publish_result(out.data ? out.data : "", out.len, out_token, out_len);
