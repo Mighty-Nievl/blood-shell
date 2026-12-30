@@ -18,6 +18,7 @@ pub extern service Win32Sys {
         mut out_token: u64,
         mut out_len: u64,
     ) -> i32 = "blood_shell_win32_resolve_icon"
+    fn icon_rgba(path: [u8], mut out: [u8]) -> i32 = "blood_shell_win32_icon_rgba"
     fn launch_update() -> i32 = "blood_shell_win32_launch_update"
     fn start_explorer() -> i32 = "blood_shell_win32_start_explorer"
     fn explorer_running() -> i32 = "blood_shell_win32_explorer_running"
@@ -143,6 +144,15 @@ pub fn resolve_icon(path: str) -> str needs { Win32Sys } {
     if Win32Sys.resolve_icon(path, mut token, mut len) != 0 { return path.clone() }
     let resolved = copy_result(token, len)
     if resolved.is_empty() { path.clone() } else { resolved }
+}
+
+pub fn icon_rgba(path: str) -> Vec<u8> needs { Win32Sys } {
+    let raw = std.bytes.Bytes.zeroed(48 * 48 * 4)
+    let dst: [u8] = raw.slice_mut(0, 48 * 48 * 4)
+    if Win32Sys.icon_rgba(path, mut dst) != 0 { return [] }
+    let out: Vec<u8> = []
+    for i in 0..(48 * 48 * 4) { out.push(dst[i]) }
+    out
 }
 
 pub fn launch_update() -> bool needs { Win32Sys } {
