@@ -1,0 +1,33 @@
+Package {
+    name: "blood_shell"
+    version: "0.3.0"
+    entry: "blood_shell.main"
+    toolchain: "0.0.27"
+    windows: Windows {
+        product: "Blood Shell"
+        description: "Shell desktop Windows berbahasa Blood"
+        company: "Rezal"
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["blood_shell_win32_*"]
+        common: Link { include_dirs: ["native"] }
+        linux: Link {
+            c_sources: ["native/blood_shell_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        macos: Link {
+            c_sources: ["native/blood_shell_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["native/blood_shell_win32.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["user32", "shell32", "advapi32", "kernel32", "dwmapi"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}
