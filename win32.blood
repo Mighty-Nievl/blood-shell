@@ -21,6 +21,7 @@ pub extern service Win32Sys {
     fn icon_rgba(path: [u8], mut out: [u8]) -> i32 = "blood_shell_win32_icon_rgba"
     fn launch_update() -> i32 = "blood_shell_win32_launch_update"
     fn start_explorer() -> i32 = "blood_shell_win32_start_explorer"
+    fn action(code: u32, path: [u8], dest: [u8]) -> i32 = "blood_shell_win32_action"
     fn explorer_running() -> i32 = "blood_shell_win32_explorer_running"
     fn shell_registry(
         action: u32,
@@ -198,3 +199,5 @@ test "parses a Win32 status snapshot" {
     assert status.supported && status.time == "16.39" && status.battery == 82
     assert status.ac && status.explorer
 }
+
+pub fn action(code: u32, path: str, dest: str) -> bool needs { Win32Sys } { Win32Sys.action(code, path, dest) == 0 }

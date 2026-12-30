@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+BOOL WINAPI SetSuspendState(BOOL,BOOL,BOOL);
 #include <shlobj.h>
 #include <objbase.h>
 #include <tlhelp32.h>
@@ -191,7 +192,7 @@ static void bs_buffer_append_utf16(BsBuffer *buffer, const wchar_t *text) {
     buffer->data[buffer->len] = 0;
 }
 
-static wchar_t *bs_utf8_to_wide(const uint8_t *text, uint64_t len) {
+static wchar_t *bs_utf8_bs_utf8_to_wide(const uint8_t *text, uint64_t len) {
     if (!text || len == 0 || len > 1024 * 1024) return NULL;
     if (memchr(text, 0, (size_t)len)) return NULL;
     int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)len, NULL, 0);
@@ -318,7 +319,7 @@ int32_t blood_shell_win32_close_window(uint64_t raw_hwnd) {
 }
 
 int32_t blood_shell_win32_open_path(const uint8_t *path, uint64_t path_len) {
-    wchar_t *wide = bs_utf8_to_wide(path, path_len);
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
     if (!wide) return -2;
     HINSTANCE result = ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
     free(wide);
@@ -338,7 +339,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.3.7\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.4.0\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -399,7 +400,7 @@ int32_t blood_shell_win32_shell_registry(
         wcsncpy(answer, current, sizeof(answer) / sizeof(answer[0]) - 1);
         result = 0;
     } else if (action == 1) {
-        wchar_t *wide_path = bs_utf8_to_wide(path, path_len);
+        wchar_t *wide_path = bs_utf8_bs_utf8_to_wide(path, path_len);
         if (!wide_path) {
             result = -2;
         } else {
@@ -561,7 +562,7 @@ int32_t blood_shell_win32_resolve_icon(
     if (!out_token || !out_len) return -2;
     *out_token = 0;
     *out_len = 0;
-    wchar_t *wide = bs_utf8_to_wide(path, path_len);
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
     if (!wide) return -2;
     wchar_t answer[MAX_PATH * 2];
     wcsncpy(answer, wide, sizeof(answer) / sizeof(answer[0]) - 1);
@@ -610,7 +611,7 @@ int32_t blood_shell_win32_icon_rgba(
     const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap
 ) {
     if (!out || out_cap < 48u * 48u * 4u) return -2;
-    wchar_t *wide = bs_utf8_to_wide(path, path_len);
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
     if (!wide) return -2;
     SHFILEINFOW info = {0};
     DWORD_PTR ok = SHGetFileInfoW(wide, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON);
@@ -758,4 +759,19 @@ int32_t blood_shell_win32_stop(void) {
         g_thread = NULL;
     }
     return 0;
+}
+
+int blood_shell_win32_action(uint32_t code,const uint8_t*path,uint64_t plen,const uint8_t*dest,uint64_t dlen){
+ wchar_t *p=bs_utf8_to_wide(path,plen),*d=bs_utf8_to_wide(dest,dlen); int rc=-1; if(!p||!d){free(p);free(d);return -1;}
+ if(code==1){ if(OpenClipboard(NULL)){EmptyClipboard(); size_t n=(wcslen(p)+1)*sizeof(wchar_t); HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,n); if(h){void*m=GlobalLock(h);memcpy(m,p,n);GlobalUnlock(h);rc=SetClipboardData(CF_UNICODETEXT,h)?0:-1;} CloseClipboard();} }
+ else if(code==2){ wchar_t from[MAX_PATH+2]={0}; wcsncpy(from,p,MAX_PATH); SHFILEOPSTRUCTW op={0};op.wFunc=FO_DELETE;op.pFrom=from;op.fFlags=FOF_ALLOWUNDO|FOF_NOCONFIRMATION;rc=SHFileOperationW(&op)==0?0:-1; }
+ else if(code==3){ SHELLEXECUTEINFOW ei={0};ei.cbSize=sizeof(ei);ei.lpVerb=L"properties";ei.lpFile=p;ei.nShow=SW_SHOW;ei.fMask=SEE_MASK_INVOKEIDLIST;rc=ShellExecuteExW(&ei)?0:-1; }
+ else if(code==4){ wchar_t full[MAX_PATH];_snwprintf(full,MAX_PATH,L"%s\\Folder Baru",p);rc=CreateDirectoryW(full,NULL)?0:-1; }
+ else if(code==5||code==6){ wchar_t from[MAX_PATH+2]={0},to[MAX_PATH+2]={0};wcsncpy(from,p,MAX_PATH);wcsncpy(to,d,MAX_PATH);SHFILEOPSTRUCTW op={0};op.wFunc=code==5?FO_COPY:FO_MOVE;op.pFrom=from;op.pTo=to;op.fFlags=FOF_NOCONFIRMATION|FOF_RENAMEONCOLLISION;rc=SHFileOperationW(&op)==0?0:-1; }
+ else if(code==7){ rc=MoveFileW(p,d)?0:-1; }
+ else if(code==8){ rc=LockWorkStation()?0:-1; }
+ else if(code==9){ rc=SetSuspendState(FALSE,FALSE,FALSE)?0:-1; }
+ else if(code>=10&&code<=12){ HANDLE tok;TOKEN_PRIVILEGES tp;if(OpenProcessToken(GetCurrentProcess(),TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY,&tok)){LookupPrivilegeValueW(NULL,SE_SHUTDOWN_NAME,&tp.Privileges[0].Luid);tp.PrivilegeCount=1;tp.Privileges[0].Attributes=SE_PRIVILEGE_ENABLED;AdjustTokenPrivileges(tok,FALSE,&tp,0,NULL,NULL);CloseHandle(tok);} UINT f=code==10?EWX_REBOOT:code==11?EWX_SHUTDOWN:EWX_LOGOFF;rc=ExitWindowsEx(f|EWX_FORCEIFHUNG,SHTDN_REASON_MAJOR_OTHER)?0:-1; }
+ else if(code>=13&&code<=16){ HWND h=(HWND)(uintptr_t)wcstoull(p,NULL,10); RECT wa;SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int w=wa.right-wa.left,hh=wa.bottom-wa.top; if(code==13)rc=SetWindowPos(h,NULL,wa.left,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==14)rc=SetWindowPos(h,NULL,wa.left+w/2,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==15)rc=ShowWindow(h,SW_MAXIMIZE)?0:-1; else rc=ShowWindow(h,SW_MINIMIZE)?0:-1; }
+ free(p);free(d);return rc;
 }

@@ -71,3 +71,5 @@ int32_t blood_shell_win32_shell_registry(
     (void)path_len;
     return unsupported_snapshot(out_token, out_len);
 }
+
+int blood_shell_win32_action(uint32_t c,const uint8_t*p,uint64_t pl,const uint8_t*d,uint64_t dl){(void)c;(void)p;(void)pl;(void)d;(void)dl;return -1;}
