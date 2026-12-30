@@ -1,0 +1,157 @@
+namespace blood_shell.watchdog
+
+const MAX_RAPID_FAILURES: u64 = 3
+const RAPID_FAILURE_SECONDS: i64 = 30
+const HEARTBEAT_STALE_SECONDS: i64 = 15
+const STARTUP_GRACE_SECONDS: i64 = 20
+
+priv fn data_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
+    std.path.join(base, "BloodShell")
+}
+
+priv fn log(message: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dir = data_dir()
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    let path = std.path.join(dir, "watchdog.log")
+    let previous: Option<str> = try std.sys.Fs.read_text(path)
+    let old = previous ?? ""
+    let kept = if old.len() > 65536 {
+        old[old.floor_char_boundary(old.len() - 65536)..old.len()].clone()
+    } else {
+        old
+    }
+    try {
+        std.sys.write_text(path, "$kept${std.time.wall_ns()} $message\n")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn heartbeat_age_seconds() -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(data_dir(), "heartbeat.txt")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return HEARTBEAT_STALE_SECONDS + 1
+        std.Malformed { .. } => return HEARTBEAT_STALE_SECONDS + 1
+    }
+    let stamp = std.num.parse_i64(text.trim()) ?? 0
+    if stamp <= 0 { return HEARTBEAT_STALE_SECONDS + 1 }
+    (std.time.wall_ns() - stamp) / 1000000000
+}
+
+priv fn shell_path() -> str needs { std.sys.Env, std.sys.Process } {
+    let explicit = std.sys.Env.arg(0) ?? ""
+    if !explicit.is_empty() { return explicit }
+    let own_path = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { .. } => return if std.os.target() is .Windows {
+            "blood-shell.exe"
+        } else {
+            "blood-shell"
+        }
+    }
+    let parent = std.path.parent(own_path) ?? "."
+    std.path.join(parent, if std.os.target() is .Windows { "blood-shell.exe" } else { "blood-shell" })
+}
+
+priv fn exit_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code
+        .Signal { number } => 128 + number
+        .Unknown => 1
+    }
+}
+
+priv fn restore_explorer(reason: str) -> u8 needs {
+    blood_shell.win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock
+} {
+    let _ = log("memulihkan Explorer: $reason")
+    let restored = blood_shell.win32.restore_shell()
+    if !restored.is_empty() {
+        let _ = log("shell pengguna dipulihkan ke $restored")
+    }
+    if blood_shell.win32.start_explorer() {
+        let _ = log("Explorer dinyalakan")
+        0
+    } else {
+        let _ = log("Explorer gagal dinyalakan")
+        2
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood_shell.win32.Win32Sys } {
+        let shell = shell_path()
+        let rapid_failures: u64 = 0
+        let _ = log("watchdog mulai, shell=$shell")
+        loop {
+            let started_ns = std.time.wall_ns()
+            let command = std.sys.command(shell)
+            command.stdout = .Null
+            command.stderr = .Null
+            let options = std.sys.SpawnOptions {
+                stdin: .Null, stdout: .Null, stderr: .Null,
+                own_group: false, reset_sigpipe: true, detached: false,
+            }
+            let child = try { std.sys.spawn_io(command, options)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    let _ = log("shell gagal dimulai: $kind")
+                    rapid_failures += 1
+                    if rapid_failures >= MAX_RAPID_FAILURES {
+                        return restore_explorer("shell gagal dimulai berulang kali")
+                    }
+                    std.time.sleep(std.time.seconds(2))
+                    continue
+                }
+            }
+            let _ = log("shell dimulai pid=${child.pid()}")
+            let hung = false
+            let exit = loop {
+                let waited = try { child.wait_within(1000000000)? } catch {
+                    std.sys.IoError { kind, .. } => {
+                        let _ = log("gagal menunggu shell: $kind")
+                        std.sys.IoChild.abort(move child)
+                        break std.sys.Exit.Unknown
+                    }
+                }
+                if waited is .Some(done) {
+                    std.sys.IoChild.abort(move child)
+                    break done
+                }
+                let age_seconds = (std.time.wall_ns() - started_ns) / 1000000000
+                if age_seconds > STARTUP_GRACE_SECONDS
+                    && heartbeat_age_seconds() > HEARTBEAT_STALE_SECONDS {
+                    let _ = log("heartbeat shell berhenti, proses dihentikan")
+                    hung = true
+                    std.sys.IoChild.abort(move child)
+                    break std.sys.Exit.Unknown
+                }
+            }
+            let runtime_seconds = (std.time.wall_ns() - started_ns) / 1000000000
+            let code = exit_code(exit)
+            let _ = log("shell berhenti kode=$code durasi=${runtime_seconds} detik")
+            if code == 0 && !hung {
+                if !blood_shell.win32.explorer_running() {
+                    let _ = blood_shell.win32.start_explorer()
+                }
+                log("shell keluar bersih")
+                return 0
+            }
+            if runtime_seconds < RAPID_FAILURE_SECONDS {
+                rapid_failures += 1
+            } else {
+                rapid_failures = 1
+            }
+            if rapid_failures >= MAX_RAPID_FAILURES {
+                return restore_explorer("shell gagal ${rapid_failures} kali berturut-turut")
+            }
+            std.time.sleep(std.time.seconds(2))
+        }
+    }
+}
+
+test "watchdog maps process exits to shell codes" {
+    assert exit_code(.Code { code: 0 }) == 0
+    assert exit_code(.Signal { number: 9 }) == 137
+    assert exit_code(.Unknown) == 1
+}
