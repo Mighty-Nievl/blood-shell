@@ -49,6 +49,12 @@ int32_t blood_shell_win32_resolve_icon(
     return unsupported_snapshot(out_token, out_len);
 }
 
+int32_t blood_shell_win32_icon_rgba(
+    const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap
+) {
+    (void)path; (void)path_len; (void)out; (void)out_cap; return -1;
+}
+
 int32_t blood_shell_win32_launch_update(void) { return -1; }
 int32_t blood_shell_win32_start_explorer(void) { return -1; }
 int32_t blood_shell_win32_explorer_running(void) { return -1; }
