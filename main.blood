@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.3.3"
+const VERSION: str = "0.3.4"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -341,12 +341,12 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let ink = if s.dark { ui.Color.srgb(238, 242, 240, 1.0) } else { ui.Color.srgb(24, 32, 30, 1.0) }
     let muted = if s.dark { ui.Color.srgb(164, 176, 171, 1.0) } else { ui.Color.srgb(91, 105, 100, 1.0) }
-    let desktop = if s.dark { ui.Color.srgb(13, 35, 34, 1.0) } else { ui.Color.srgb(220, 232, 226, 1.0) }
-    let surface = if s.dark { ui.Color.srgb(24, 31, 30, 0.98) } else { ui.Color.srgb(250, 251, 249, 0.98) }
-    let raised = if s.dark { ui.Color.srgb(36, 46, 44, 1.0) } else { ui.Color.srgb(238, 243, 240, 1.0) }
-    let line = if s.dark { ui.Color.srgb(62, 78, 74, 1.0) } else { ui.Color.srgb(203, 214, 209, 1.0) }
-    let accent = ui.Color.srgb(214, 48, 49, 1.0)
-    let accent_soft = if s.dark { ui.Color.srgb(76, 35, 38, 1.0) } else { ui.Color.srgb(251, 226, 225, 1.0) }
+    let desktop = if s.dark { ui.Color.srgb(10, 28, 48, 1.0) } else { ui.Color.srgb(220, 232, 226, 1.0) }
+    let surface = if s.dark { ui.Color.srgb(32, 32, 32, 0.96) } else { ui.Color.srgb(250, 251, 249, 0.98) }
+    let raised = if s.dark { ui.Color.srgb(45, 45, 45, 1.0) } else { ui.Color.srgb(238, 243, 240, 1.0) }
+    let line = if s.dark { ui.Color.srgb(70, 70, 70, 1.0) } else { ui.Color.srgb(203, 214, 209, 1.0) }
+    let accent = ui.Color.srgb(0, 120, 215, 1.0)
+    let accent_soft = if s.dark { ui.Color.srgb(58, 58, 58, 1.0) } else { ui.Color.srgb(251, 226, 225, 1.0) }
 
     let root = v.style(ui.Style { bg: .Some(desktop), color: .Some(ink) })
     let title = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
@@ -374,7 +374,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(14.0, 8.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
     })
     let desktop_icon = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(255, 255, 255, 0.08)),
+        bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)),
         hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.16)),
         color: .Some(ink), radius: 12.0, pad: ui.Insets.xy(8.0, 10.0),
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
@@ -401,16 +401,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
 
-            v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
                 if s.launcher {
                     let found = filtered_apps(s)
                     v.col("launcher", ui.Box {
-                        w: .Fixed(760.0), h: .Fixed(560.0), gap: 14.0, style: panel, pad: ui.Insets.all(24.0),
+                        w: .Fixed(640.0), h: .Fixed(600.0), gap: 14.0, style: panel, pad: ui.Insets.all(32.0),
                     }) { mut v =>
                         v.row("launcher-head", ui.Box { align: .Center }) { mut v =>
                             v.col("launcher-title", ui.Box { gap: 3.0 }) { mut v =>
-                                v.text("launcher-heading", "Mau membuka apa?", title)
-                                v.text("launcher-sub", "${s.apps.len()} aplikasi dari Start Menu · Ctrl+Alt+Space", small)
+                                v.text("launcher-heading", "Disematkan", title)
+                                v.text("launcher-sub", "Semua aplikasi  ›", small)
                             }
                             v.space()
                             v.button_box("launcher-files", "Berkas", .Hug, .Fixed(38.0), quiet, .ToggleFiles)
@@ -431,21 +431,21 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             if found.is_empty() {
                                 v.text("no-apps", "Tidak ada aplikasi yang cocok.", small)
                             }
-                            for row in 0..6u64 {
-                                if row * 4 >= found.len() { break }
+                            for row in 0..4u64 {
+                                if row * 6 >= found.len() { break }
                                 v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
-                                    for col in 0..4u64 {
-                                        let at = row * 4 + col
+                                    for col in 0..6u64 {
+                                        let at = row * 6 + col
                                         if at >= found.len() {
                                             v.space()
                                         } else {
                                             let i = found[at]
                                             v.col_ix(at, ui.Box {
-                                                w: .Fill, h: .Fixed(92.0), align: .Center, justify: .Center,
+                                                w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center,
                                                 gap: 7.0, pad: ui.Insets.all(10.0),
                                                 style: v.style(ui.Style {
-                                                    bg: .Some(raised), hover_bg: .Some(accent_soft),
-                                                    radius: 14.0,
+                                                    bg: .Some(surface), hover_bg: .Some(raised),
+                                                    radius: 6.0,
                                                 }),
                                             }) { mut v =>
                                                 v.on_click(.LaunchApp(i))
@@ -577,7 +577,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         }
 
         v.row("taskbar", ui.Box { h: .Fixed(58.0), align: .Center, gap: 8.0, style: bar }) { mut v =>
-            v.button_box("launcher-button", "●  Mulai", .Hug, .Fixed(42.0), primary, .ToggleLauncher)
+            v.space()
+            v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)
             v.button_box("task-files", "Berkas", .Hug, .Fixed(42.0), quiet, .ToggleFiles)
             let shown_windows = if s.windows.len() > 8 { 8 } else { s.windows.len() }
             for i in 0..shown_windows {
