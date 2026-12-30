@@ -1,0 +1,61 @@
+name: Release Blood Shell
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Blood Shell
+        shell: powershell
+        run: |
+          $env:BLOOD_JOBS = "2"
+          .\BUILD-LAPTOP.ps1
+
+      - name: Package release
+        shell: powershell
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if (-not $version -or $version -eq "main") { $version = "0.3.0" }
+          $zip = "blood-shell-windows.zip"
+          Compress-Archive -Path @(
+            "blood-shell.exe",
+            "blood-shell-watchdog.exe",
+            "UPDATE.ps1",
+            "install.sh",
+            "install.ps1",
+            "BUILD-LAPTOP.ps1",
+            "README.md",
+            "main.blood",
+            "win32.blood",
+            "watchdog.blood",
+            "package.blood",
+            "package.lock",
+            "native"
+          ) -DestinationPath $zip -Force
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = [ordered]@{
+            version = $version
+            url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/blood-shell-windows.zip"
+            sha256 = $sha
+          }
+          $manifest | ConvertTo-Json | Set-Content update.json -Encoding UTF8
+          "$sha  $zip" | Set-Content "$zip.sha256" -Encoding ASCII
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            blood-shell-windows.zip
+            update.json
+            blood-shell-windows.zip.sha256
