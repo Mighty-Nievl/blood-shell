@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.4.1"
+const VERSION: str = "0.4.2"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 

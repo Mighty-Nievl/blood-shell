@@ -339,7 +339,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.4.1\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.4.2\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -762,7 +762,7 @@ int32_t blood_shell_win32_stop(void) {
 }
 
 int blood_shell_win32_action(uint32_t code,const uint8_t*path,uint64_t plen,const uint8_t*dest,uint64_t dlen){
- wchar_t *p=bs_utf8_to_wide(path,plen),*d=bs_utf8_to_wide(dest,dlen); int rc=-1; if(!p||!d){free(p);free(d);return -1;}
+ wchar_t *p=bs_utf8_bs_utf8_to_wide(path,plen),*d=bs_utf8_bs_utf8_to_wide(dest,dlen); int rc=-1; if(!p||!d){free(p);free(d);return -1;}
  if(code==1){ if(OpenClipboard(NULL)){EmptyClipboard(); size_t n=(wcslen(p)+1)*sizeof(wchar_t); HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,n); if(h){void*m=GlobalLock(h);memcpy(m,p,n);GlobalUnlock(h);rc=SetClipboardData(CF_UNICODETEXT,h)?0:-1;} CloseClipboard();} }
  else if(code==2){ wchar_t from[MAX_PATH+2]={0}; wcsncpy(from,p,MAX_PATH); SHFILEOPSTRUCTW op={0};op.wFunc=FO_DELETE;op.pFrom=from;op.fFlags=FOF_ALLOWUNDO|FOF_NOCONFIRMATION;rc=SHFileOperationW(&op)==0?0:-1; }
  else if(code==3){ SHELLEXECUTEINFOW ei={0};ei.cbSize=sizeof(ei);ei.lpVerb=L"properties";ei.lpFile=p;ei.nShow=SW_SHOW;ei.fMask=SEE_MASK_INVOKEIDLIST;rc=ShellExecuteExW(&ei)?0:-1; }
