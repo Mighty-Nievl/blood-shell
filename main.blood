@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.4.3"
+const VERSION: str = "0.4.4"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -42,7 +42,7 @@ priv fn rename_changed(move change: ui.FieldChange) -> Msg { .RenameField(change
 
 pub struct State {
     launcher: bool = false
-    files: bool = true
+    files: bool = false
     place: u64 = 0
     selected: u64 = 0
     dark: bool = true
@@ -465,7 +465,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         color: .Some(ink), radius: 10.0, pad: ui.Insets.xy(12.0, 8.0),
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
     })
-    let primary = v.style(ui.Style {
+    let _primary = v.style(ui.Style {
         bg: .Some(accent), hover_bg: .Some(ui.Color.srgb(188, 38, 42, 1.0)),
         pressed_bg: .Some(ui.Color.srgb(164, 30, 36, 1.0)),
         color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), radius: 10.0,
@@ -482,15 +482,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("desktop", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets.all(22.0) }) { mut v =>
             v.on_right_click(.ContextDesktop)
             v.col("desktop-icons", ui.Box { w: .Fixed(104.0), gap: 8.0 }) { mut v =>
-                for item in 0..4u64 {
-                    let label = if item == 0 { "Berkas" } else if item == 1 { "Aplikasi" } else if item == 2 {
-                        if s.dark { "Terang" } else { "Gelap" }
-                    } else { "Explorer" }
-                    let glyph = if item == 0 { "📁" } else if item == 1 { "🗂️" } else if item == 2 { "☀️" } else { "🪟" }
+                for item in 0..2u64 {
+                    let label = if item == 0 { "Recycle Bin" } else { "Berkas" }
+                    let glyph = if item == 0 { "🗑️" } else { "📁" }
                     v.col_ix(item, ui.Box {
                         h: .Fixed(82.0), align: .Center, justify: .Center, gap: 6.0, style: desktop_icon,
                     }) { mut v =>
-                        v.on_click(if item == 0 { .ToggleFiles } else if item == 1 { .ToggleLauncher } else if item == 2 { .ToggleTheme } else { .RestoreExplorer })
+                        v.on_click(if item == 0 { .OpenUri("shell:RecycleBinFolder") } else { .ToggleFiles })
                         v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
                             kind: ui.IconKind.Emoji, pt_size: 30.0,
                             tint: ui.IconTint.Native { alpha: 1.0 },
@@ -512,8 +510,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 v.button_box("all-apps", if s.all_apps { "Disematkan  ›" } else { "Semua aplikasi  ›" }, .Hug, .Fixed(32.0), quiet, .AllApps)
                             }
                             v.space()
-                            v.button_box("launcher-files", "Berkas", .Hug, .Fixed(38.0), quiet, .ToggleFiles)
-                            v.button_box("launcher-close", "Tutup", .Hug, .Fixed(38.0), quiet, .ClosePanel)
+                            
                         }
                         let search_id = v.scope_id().child("search")
                         let search_style = v.style(ui.Style {
@@ -522,7 +519,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             focus_for: search_id, font: ui.Font.sized(15.0, ui.FACE_REGULAR),
                         })
                         v.text_field(
-                            "search", "Cari aplikasi…", s.query,
+                            "search", "Cari aplikasi, pengaturan, dan dokumen", s.query,
                             ui.FieldSpec { h: .Fixed(48.0), style: search_style },
                             search_changed,
                         )
@@ -567,6 +564,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         if !s.notice.is_empty() {
                             v.text("launcher-notice", s.notice, small)
                         }
+                        v.text("recommended", "Disarankan", heading)
+                        v.text("recommended-sub", "Aplikasi dan berkas yang baru dipakai akan muncul di sini.", small)
                         if s.power_menu {
                             v.row("power-menu", ui.Box { justify: .End, gap: 6.0 }) { mut v =>
                                 v.button_box("lock", "Kunci", .Hug, .Fixed(34.0), quiet, .Power(8))
@@ -606,12 +605,12 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_box("files-close", "Tutup", .Hug, .Fixed(38.0), quiet, .ClosePanel)
                         }
                         v.row("command-bar", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
-                            v.button_box("cmd-new", "＋ Folder baru", .Hug, .Fixed(34.0), quiet, .FileAction(4))
-                            v.button_box("cmd-copy", "Salin", .Hug, .Fixed(34.0), quiet, .FileAction(20))
-                            v.button_box("cmd-cut", "Potong", .Hug, .Fixed(34.0), quiet, .FileAction(21))
-                            v.button_box("cmd-paste", "Tempel", .Hug, .Fixed(34.0), quiet, .Paste)
-                            v.button_box("cmd-delete", "Hapus", .Hug, .Fixed(34.0), quiet, .FileAction(2))
-                            v.button_box("cmd-tab", "＋ Tab", .Hug, .Fixed(34.0), quiet, .NewTab)
+                            v.button_box("cmd-new", "＋", .Hug, .Fixed(34.0), quiet, .FileAction(4))
+                            v.button_box("cmd-copy", "⧉", .Hug, .Fixed(34.0), quiet, .FileAction(20))
+                            v.button_box("cmd-cut", "✂", .Hug, .Fixed(34.0), quiet, .FileAction(21))
+                            v.button_box("cmd-paste", "▣", .Hug, .Fixed(34.0), quiet, .Paste)
+                            v.button_box("cmd-delete", "🗑", .Hug, .Fixed(34.0), quiet, .FileAction(2))
+                            v.button_box("cmd-tab", "＋", .Hug, .Fixed(34.0), quiet, .NewTab)
                             for i in 0..s.tabs.len() {
                                 v.button_box("tab-${i}", "Tab ${i + 1}", .Hug, .Fixed(34.0), quiet, .Tab(i))
                             }
@@ -630,12 +629,12 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                     )
                                 }
                                 v.space()
-                                v.text("places-note", "Folder asli dari\nakun Windows kamu", small)
+                                
                             }
                             v.col("file-list-wrap", ui.Box {
                                 w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(14.0),
                             }) { mut v =>
-                                v.row("columns", ui.Box { pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                                v.row("columns", ui.Box { gap: 24.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
                                     v.text("col-name", "Nama", small)
                                     v.space()
                                     v.text("col-kind", "Jenis", small)
@@ -672,7 +671,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                     v.text(
                                         "selected",
                                         if s.selected < s.entries.len() {
-                                            "Dipilih: ${s.entries[s.selected].name}"
+                                            "${s.total_entries} item"
                                         } else { "Belum ada pilihan" },
                                         small,
                                     )
@@ -680,25 +679,20 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                     if !s.notice.is_empty() {
                                         v.text("notice", s.notice, small)
                                     }
-                                    v.button_box("open-selected", "Buka", .Hug, .Fixed(38.0), primary, .OpenSelected)
+                                    
                                 }
                             }
                         }
                     }
                 } else {
-                    v.col("welcome", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                        v.text("welcome-title", "Desktop yang tenang.", title)
-                        v.text("welcome-sub", if s.notice.is_empty() {
-                            "Buka Berkas atau tekan Mulai di bawah."
-                        } else { s.notice }, small)
-                    }
+                    v.space()
                 }
             }
         }
 
         if s.panel != 0 {
-            v.row("panel-wrap", ui.Box { align: .Center, justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
-                v.col("panel", ui.Box { w: .Fixed(420.0), gap: 8.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
+            v.row("panel-wrap", ui.Box { h: .Fill, align: .Center, justify: if s.panel == 4 { .Start } else { .End } }) { mut v =>
+                v.col("panel", ui.Box { w: .Fixed(440.0), h: .Fixed(660.0), gap: 10.0, pad: ui.Insets.all(24.0), style: panel }) { mut v =>
                     v.text("panel-title", if s.panel == 1 { "Pengaturan cepat" } else if s.panel == 2 { "Notifikasi dan kalender" } else if s.panel == 3 { "Task View" } else { "Widgets" }, title)
                     if s.panel == 1 {
                         v.button_box("qs-wifi", "📶  Wi-Fi", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:network-wifi"))
@@ -735,12 +729,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.context_kind != 0 {
             v.row("context-wrap", ui.Box { align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
-                v.col("context-menu", ui.Box { w: .Fixed(280.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel }) { mut v =>
-                    v.text("context-title", if s.context_kind == 2 && s.context_index < s.entries.len() { s.entries[s.context_index].name } else if s.context_kind == 3 && s.context_index < s.apps.len() { s.apps[s.context_index].name } else { "Desktop" }, heading)
+                v.col("context-menu", ui.Box { w: .Fixed(260.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel }) { mut v =>
                     v.button_box("ctx-open", "Buka", .Fill, .Fixed(36.0), quiet, .ContextOpen)
                     if s.context_kind == 2 {
-                        v.button_box("ctx-copy", "Salin", .Fill, .Fixed(36.0), quiet, .FileAction(20))
-                        v.button_box("ctx-cut", "Potong", .Fill, .Fixed(36.0), quiet, .FileAction(21))
+                        v.button_box("ctx-copy", "⧉", .Fill, .Fixed(36.0), quiet, .FileAction(20))
+                        v.button_box("ctx-cut", "✂", .Fill, .Fixed(36.0), quiet, .FileAction(21))
                         v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { h: .Fixed(38.0), style: quiet }, rename_changed)
                         v.button_box("ctx-rename", "Ganti nama", .Fill, .Fixed(36.0), quiet, .RenameApply)
                         v.button_box("ctx-path", "Salin jalur", .Fill, .Fixed(36.0), quiet, .FileAction(1))
@@ -762,13 +755,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.row("taskbar", ui.Box { h: .Fixed(58.0), align: .Center, gap: 8.0, style: bar }) { mut v =>
+        v.row("taskbar", ui.Box { h: .Fixed(52.0), align: .Center, gap: 6.0, style: bar }) { mut v =>
+            v.button_box("task-widgets", "🌤️  Cuaca", .Fixed(120.0), .Fixed(40.0), quiet, .Panel(4))
             v.space()
             v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)
             v.button_box("task-search", "🔍  Cari", .Fixed(150.0), .Fixed(36.0), quiet, .ToggleLauncher)
             v.button_box("task-files", "📁", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleFiles)
             v.button_box("task-view", "▦", .Fixed(44.0), .Fixed(42.0), quiet, .Panel(3))
-            v.button_box("task-widgets", "🌤️", .Fixed(44.0), .Fixed(42.0), quiet, .Panel(4))
             let shown_windows = if s.windows.len() > 8 { 8 } else { s.windows.len() }
             for i in 0..shown_windows {
                 v.button_box(
