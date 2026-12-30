@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.4.4"
+const VERSION: str = "0.4.5"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -484,7 +484,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("desktop-icons", ui.Box { w: .Fixed(104.0), gap: 8.0 }) { mut v =>
                 for item in 0..2u64 {
                     let label = if item == 0 { "Recycle Bin" } else { "Berkas" }
-                    let glyph = if item == 0 { "🗑️" } else { "📁" }
+                    let glyph = if item == 0 { "♻" } else { "▭" }
                     v.col_ix(item, ui.Box {
                         h: .Fixed(82.0), align: .Center, justify: .Center, gap: 6.0, style: desktop_icon,
                     }) { mut v =>
@@ -547,7 +547,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                                 v.on_click(.LaunchApp(i))
                                                 v.on_right_click(.ContextApp(i))
                                                 if s.apps[i].image.is_none() {
-                                                    v.icon("app-icon", "🪟", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
+                                                    v.icon("app-icon", "⊞", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
                                                         kind: ui.IconKind.Emoji, pt_size: 30.0,
                                                         tint: ui.IconTint.Native { alpha: 1.0 },
                                                     })
@@ -575,7 +575,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             }
                         }
                         v.row("launcher-foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("user", "👤  Rezal", heading)
+                            v.text("user", "●  Rezal", heading)
                             v.space()
                             v.button_box("update", "Update", .Hug, .Fixed(36.0), quiet, .Update)
                             v.button_box("shutdown", "⏻", .Hug, .Fixed(36.0), quiet, .PowerMenu)
@@ -593,7 +593,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_box("back", "Kembali", .Hug, .Fixed(38.0), quiet, .Back)
                             v.col("files-title", ui.Box { gap: 2.0 }) { mut v =>
                                 v.text("files-heading", if s.place < s.places.len() { s.places[s.place].label } else { "Berkas" }, heading)
-                                v.text("files-path", "⌂  ›  ${s.current_path}", small)
+                                v.text("files-path", "›  ${s.current_path}", small)
                             }
                             v.space()
                             v.text("files-count", "${s.total_entries} item", small)
@@ -605,12 +605,12 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_box("files-close", "Tutup", .Hug, .Fixed(38.0), quiet, .ClosePanel)
                         }
                         v.row("command-bar", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
-                            v.button_box("cmd-new", "＋", .Hug, .Fixed(34.0), quiet, .FileAction(4))
-                            v.button_box("cmd-copy", "⧉", .Hug, .Fixed(34.0), quiet, .FileAction(20))
-                            v.button_box("cmd-cut", "✂", .Hug, .Fixed(34.0), quiet, .FileAction(21))
-                            v.button_box("cmd-paste", "▣", .Hug, .Fixed(34.0), quiet, .Paste)
-                            v.button_box("cmd-delete", "🗑", .Hug, .Fixed(34.0), quiet, .FileAction(2))
-                            v.button_box("cmd-tab", "＋", .Hug, .Fixed(34.0), quiet, .NewTab)
+                            v.button_box("cmd-new", "+", .Hug, .Fixed(34.0), quiet, .FileAction(4))
+                            v.button_box("cmd-copy", "Salin", .Hug, .Fixed(34.0), quiet, .FileAction(20))
+                            v.button_box("cmd-cut", "Potong", .Hug, .Fixed(34.0), quiet, .FileAction(21))
+                            v.button_box("cmd-paste", "Tempel", .Hug, .Fixed(34.0), quiet, .Paste)
+                            v.button_box("cmd-delete", "♻", .Hug, .Fixed(34.0), quiet, .FileAction(2))
+                            v.button_box("cmd-tab", "+", .Hug, .Fixed(34.0), quiet, .NewTab)
                             for i in 0..s.tabs.len() {
                                 v.button_box("tab-${i}", "Tab ${i + 1}", .Hug, .Fixed(34.0), quiet, .Tab(i))
                             }
@@ -654,7 +654,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                             v.on_click(.Select(i))
                                             v.on_right_click(.ContextFile(i))
                                             if s.entries[i].image.is_none() {
-                                                v.icon("file-icon", if s.entries[i].is_dir { "📁" } else { "📄" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
+                                                v.icon("file-icon", if s.entries[i].is_dir { "▭" } else { "▭" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
                                                     kind: ui.IconKind.Emoji, pt_size: 22.0,
                                                     tint: ui.IconTint.Native { alpha: 1.0 },
                                                 })
@@ -695,10 +695,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("panel", ui.Box { w: .Fixed(440.0), h: .Fixed(660.0), gap: 10.0, pad: ui.Insets.all(24.0), style: panel }) { mut v =>
                     v.text("panel-title", if s.panel == 1 { "Pengaturan cepat" } else if s.panel == 2 { "Notifikasi dan kalender" } else if s.panel == 3 { "Task View" } else { "Widgets" }, title)
                     if s.panel == 1 {
-                        v.button_box("qs-wifi", "📶  Wi-Fi", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:network-wifi"))
+                        v.button_box("qs-wifi", "≋  Wi-Fi", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:network-wifi"))
                         v.button_box("qs-bt", "Bluetooth", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:bluetooth"))
-                        v.button_box("qs-sound", "🔊  Suara", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:sound"))
-                        v.button_box("qs-display", "☀️  Layar dan kecerahan", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:display"))
+                        v.button_box("qs-sound", "♪  Suara", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:sound"))
+                        v.button_box("qs-display", "☀  Layar dan kecerahan", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:display"))
                         v.button_box("qs-clip", "Clipboard history", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:clipboard"))
                         v.button_box("qs-emoji", "Emoji dan simbol", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:typing"))
                         v.row("snap-row", ui.Box { gap: 6.0 }) { mut v =>
@@ -732,8 +732,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("context-menu", ui.Box { w: .Fixed(260.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel }) { mut v =>
                     v.button_box("ctx-open", "Buka", .Fill, .Fixed(36.0), quiet, .ContextOpen)
                     if s.context_kind == 2 {
-                        v.button_box("ctx-copy", "⧉", .Fill, .Fixed(36.0), quiet, .FileAction(20))
-                        v.button_box("ctx-cut", "✂", .Fill, .Fixed(36.0), quiet, .FileAction(21))
+                        v.button_box("ctx-copy", "Salin", .Fill, .Fixed(36.0), quiet, .FileAction(20))
+                        v.button_box("ctx-cut", "Potong", .Fill, .Fixed(36.0), quiet, .FileAction(21))
                         v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { h: .Fixed(38.0), style: quiet }, rename_changed)
                         v.button_box("ctx-rename", "Ganti nama", .Fill, .Fixed(36.0), quiet, .RenameApply)
                         v.button_box("ctx-path", "Salin jalur", .Fill, .Fixed(36.0), quiet, .FileAction(1))
@@ -756,16 +756,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         v.row("taskbar", ui.Box { h: .Fixed(52.0), align: .Center, gap: 6.0, style: bar }) { mut v =>
-            v.button_box("task-widgets", "🌤️  Cuaca", .Fixed(120.0), .Fixed(40.0), quiet, .Panel(4))
+            v.button_box("task-widgets", "☀  Cuaca", .Fixed(120.0), .Fixed(40.0), quiet, .Panel(4))
             v.space()
             v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)
-            v.button_box("task-search", "🔍  Cari", .Fixed(150.0), .Fixed(36.0), quiet, .ToggleLauncher)
-            v.button_box("task-files", "📁", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleFiles)
+            v.button_box("task-search", "Cari", .Fixed(150.0), .Fixed(36.0), quiet, .ToggleLauncher)
+            v.button_box("task-files", "▭", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleFiles)
             v.button_box("task-view", "▦", .Fixed(44.0), .Fixed(42.0), quiet, .Panel(3))
             let shown_windows = if s.windows.len() > 8 { 8 } else { s.windows.len() }
             for i in 0..shown_windows {
                 v.button_box(
-                    "window-${i}", "🪟", .Fixed(44.0), .Fixed(42.0),
+                    "window-${i}", "⊞", .Fixed(44.0), .Fixed(42.0),
                     if s.windows[i].active { v.style(ui.Style { bg: .Some(raised), color: .Some(ink), radius: 6.0, border_w: 2.0, border: .Some(accent) }) } else { quiet },
                     .ActivateWindow(s.windows[i].handle),
                 )
@@ -777,7 +777,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     if s.status.battery >= 0 {
                         "Baterai ${s.status.battery}%${if s.status.ac { " · AC" } else { "" }}   ${s.status.date}   ${s.status.time}"
                     } else if s.status.ac {
-                        "🔋  🔊  📶   ${s.status.time}\n${s.status.date}"
+                        "▭  ♪  ≋   ${s.status.time}\n${s.status.date}"
                     } else {
                         "${s.status.date}   ${s.status.time}"
                     }
