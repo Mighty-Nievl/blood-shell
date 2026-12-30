@@ -41,14 +41,8 @@ try {
         Copy-Item $_.FullName $InstallDir -Recurse -Force
     }
 
-    Write-Host "Membangun Blood Shell di $InstallDir ..."
-    Push-Location $InstallDir
-    try {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir "BUILD-LAPTOP.ps1")
-        if ($LASTEXITCODE -ne 0) { throw "Build gagal dengan kode $LASTEXITCODE." }
-    }
-    finally {
-        Pop-Location
+    if (-not (Test-Path (Join-Path $InstallDir "blood-shell.exe"))) {
+        throw "Paket rilis belum berisi blood-shell.exe. Instalasi dibatalkan."
     }
 
     Write-Host ""
