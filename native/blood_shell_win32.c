@@ -338,7 +338,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.3.2\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.3.3\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -598,16 +598,52 @@ int32_t blood_shell_win32_resolve_icon(
         if (init == S_OK || init == S_FALSE) CoUninitialize();
     }
     free(wide);
-    wchar_t png[MAX_PATH * 2];
-    if (bs_extract_icon_png(answer, png, sizeof(png) / sizeof(png[0]))) {
-        wcsncpy(answer, png, sizeof(answer) / sizeof(answer[0]) - 1);
-        answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
-    }
     BsBuffer out = {0};
     bs_buffer_append_utf16(&out, answer);
     int32_t result = out.failed ? -3 : bs_publish_result(out.data ? out.data : "", out.len, out_token, out_len);
     free(out.data);
     return result;
+}
+
+
+int32_t blood_shell_win32_icon_rgba(
+    const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap
+) {
+    if (!out || out_cap < 48u * 48u * 4u) return -2;
+    wchar_t *wide = bs_utf8_to_wide(path, path_len);
+    if (!wide) return -2;
+    SHFILEINFOW info = {0};
+    DWORD_PTR ok = SHGetFileInfoW(wide, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON);
+    free(wide);
+    if (!ok || !info.hIcon) return -3;
+    const int size = 48;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO bmi = {0};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bitmap || !bits) {
+        DestroyIcon(info.hIcon); DeleteDC(dc); ReleaseDC(NULL, screen); return -3;
+    }
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    memset(bits, 0, (size_t)size * size * 4);
+    DrawIconEx(dc, 0, 0, info.hIcon, size, size, 0, NULL, DI_NORMAL);
+    uint8_t *src = (uint8_t *)bits;
+    for (int i = 0; i < size * size; i++) {
+        uint8_t *px = src + i * 4;
+        uint8_t *dst = out + i * 4;
+        dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+        dst[3] = px[3] ? px[3] : ((px[0] || px[1] || px[2]) ? 255 : 0);
+    }
+    SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen);
+    DestroyIcon(info.hIcon);
+    return 0;
 }
 
 static LRESULT CALLBACK bs_bridge_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
