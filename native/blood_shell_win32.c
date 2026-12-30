@@ -11,6 +11,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <shlobj.h>
+#include <objbase.h>
 #include <tlhelp32.h>
 
 #include <stdbool.h>
@@ -33,6 +35,7 @@
 #define BS_HOTKEY_LAUNCHER 101
 #define BS_HOTKEY_FILES 102
 #define BS_HOTKEY_QUIT 103
+#define BS_HOTKEY_PRINTSCREEN 104
 #define BS_EVENT_CAP 64u
 #define BS_MAX_WINDOWS 128u
 #define BS_MAX_TITLE 512u
@@ -440,11 +443,64 @@ int32_t blood_shell_win32_shell_registry(
     return result;
 }
 
+int32_t blood_shell_win32_resolve_icon(
+    const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
+) {
+    if (!out_token || !out_len) return -2;
+    *out_token = 0;
+    *out_len = 0;
+    wchar_t *wide = bs_utf8_to_wide(path, path_len);
+    if (!wide) return -2;
+    wchar_t answer[MAX_PATH * 2];
+    wcsncpy(answer, wide, sizeof(answer) / sizeof(answer[0]) - 1);
+    answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
+    size_t len = wcslen(wide);
+    if (len > 4 && _wcsicmp(wide + len - 4, L".lnk") == 0) {
+        HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        IShellLinkW *link = NULL;
+        if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                &IID_IShellLinkW, (void **)&link)) && link) {
+            IPersistFile *file = NULL;
+            if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPersistFile, (void **)&file)) && file) {
+                if (SUCCEEDED(file->lpVtbl->Load(file, wide, STGM_READ))) {
+                    wchar_t icon[MAX_PATH * 2] = {0};
+                    int index = 0;
+                    if (SUCCEEDED(link->lpVtbl->GetIconLocation(link, icon,
+                            (int)(sizeof(icon) / sizeof(icon[0])), &index)) && icon[0]) {
+                        ExpandEnvironmentStringsW(icon, answer,
+                            (DWORD)(sizeof(answer) / sizeof(answer[0])));
+                    } else {
+                        wchar_t target[MAX_PATH * 2] = {0};
+                        WIN32_FIND_DATAW found = {0};
+                        if (SUCCEEDED(link->lpVtbl->GetPath(link, target,
+                                (int)(sizeof(target) / sizeof(target[0])), &found, 0)) && target[0]) {
+                            wcsncpy(answer, target, sizeof(answer) / sizeof(answer[0]) - 1);
+                            answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
+                        }
+                    }
+                }
+                file->lpVtbl->Release(file);
+            }
+            link->lpVtbl->Release(link);
+        }
+        if (init == S_OK || init == S_FALSE) CoUninitialize();
+    }
+    free(wide);
+    BsBuffer out = {0};
+    bs_buffer_append_utf16(&out, answer);
+    int32_t result = out.failed ? -3 : bs_publish_result(out.data ? out.data : "", out.len, out_token, out_len);
+    free(out.data);
+    return result;
+}
+
 static LRESULT CALLBACK bs_bridge_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_HOTKEY) {
         if (wparam == BS_HOTKEY_LAUNCHER) bs_push_event(BS_EVENT_LAUNCHER);
         else if (wparam == BS_HOTKEY_FILES) bs_push_event(BS_EVENT_FILES);
         else if (wparam == BS_HOTKEY_QUIT) bs_push_event(BS_EVENT_QUIT);
+        else if (wparam == BS_HOTKEY_PRINTSCREEN) {
+            ShellExecuteW(NULL, L"open", L"ms-screenclip:", NULL, NULL, SW_SHOWNORMAL);
+        }
         return 0;
     }
     if (message == BS_TRAY_MESSAGE) {
@@ -486,6 +542,7 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
     RegisterHotKey(g_bridge_window, BS_HOTKEY_LAUNCHER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
     RegisterHotKey(g_bridge_window, BS_HOTKEY_FILES, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'E');
     RegisterHotKey(g_bridge_window, BS_HOTKEY_QUIT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q');
+    RegisterHotKey(g_bridge_window, BS_HOTKEY_PRINTSCREEN, MOD_NOREPEAT, VK_SNAPSHOT);
 
     NOTIFYICONDATAW tray = {0};
     tray.cbSize = sizeof(tray);
@@ -512,6 +569,7 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_LAUNCHER);
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_FILES);
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_QUIT);
+    UnregisterHotKey(g_bridge_window, BS_HOTKEY_PRINTSCREEN);
     g_bridge_window = NULL;
     InterlockedExchange(&g_bridge_running, 0);
     return 0;
