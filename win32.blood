@@ -1,0 +1,177 @@
+namespace blood_shell.win32
+
+pub extern service Win32Sys {
+    fn start() -> i32 = "blood_shell_win32_start"
+    fn stop() -> i32 = "blood_shell_win32_stop"
+    fn poll_event(mut out_code: u32) -> i32 = "blood_shell_win32_poll_event"
+    fn windows_snapshot(mut out_token: u64, mut out_len: u64) -> i32 =
+        "blood_shell_win32_windows_snapshot"
+    fn status_snapshot(mut out_token: u64, mut out_len: u64) -> i32 =
+        "blood_shell_win32_status_snapshot"
+    fn result_copy(token: u64, mut out: [u8]) -> u64 = "blood_shell_win32_result_copy"
+    fn result_free(token: u64) = "blood_shell_win32_result_free"
+    fn activate_window(hwnd: u64) -> i32 = "blood_shell_win32_activate_window"
+    fn close_window(hwnd: u64) -> i32 = "blood_shell_win32_close_window"
+    fn open_path(path: [u8]) -> i32 = "blood_shell_win32_open_path"
+    fn launch_update() -> i32 = "blood_shell_win32_launch_update"
+    fn start_explorer() -> i32 = "blood_shell_win32_start_explorer"
+    fn explorer_running() -> i32 = "blood_shell_win32_explorer_running"
+    fn shell_registry(
+        action: u32,
+        path: [u8],
+        mut out_token: u64,
+        mut out_len: u64,
+    ) -> i32 = "blood_shell_win32_shell_registry"
+}
+
+pub struct WindowInfo {
+    handle: u64 = 0
+    pid: u64 = 0
+    title: str = ""
+    active: bool = false
+    minimized: bool = false
+}
+
+pub struct Status {
+    time: str = "--.--"
+    date: str = ""
+    battery: i64 = -1
+    ac: bool = false
+    explorer: bool = false
+    supported: bool = false
+}
+
+priv fn copy_result(token: u64, len: u64) -> str needs { Win32Sys } {
+    if token == 0 || len == 0 {
+        Win32Sys.result_free(token)
+        return ""
+    }
+    if len > 16777216 {
+        Win32Sys.result_free(token)
+        return ""
+    }
+    let raw = std.bytes.Bytes.zeroed(len)
+    let dst: [u8] = raw.slice_mut(0, len)
+    let got = Win32Sys.result_copy(token, mut dst)
+    Win32Sys.result_free(token)
+    if got != len { return "" }
+    std.bytes.to_str(raw.view_of()) ?? ""
+}
+
+pub fn start() -> bool needs { Win32Sys } {
+    Win32Sys.start() == 0
+}
+
+pub fn stop() needs { Win32Sys } {
+    let _ = Win32Sys.stop()
+}
+
+pub fn poll_event() -> u32 needs { Win32Sys } {
+    let code: u32 = 0
+    if Win32Sys.poll_event(mut code) == 1 { code } else { 0 }
+}
+
+pub fn parse_windows(text: str) -> Vec<WindowInfo> {
+    let out: Vec<WindowInfo> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() < 4 { continue }
+        let handle = std.num.parse_u64(parts[0]) ?? 0
+        let pid = std.num.parse_u64(parts[1]) ?? 0
+        let flags = std.num.parse_u64(parts[2]) ?? 0
+        if handle == 0 { continue }
+        out.push(WindowInfo {
+            handle,
+            pid,
+            title: parts[3].clone(),
+            active: flags % 2 == 1,
+            minimized: (flags / 2) % 2 == 1,
+        })
+    }
+    out
+}
+
+pub fn windows() -> Vec<WindowInfo> needs { Win32Sys } {
+    let token: u64 = 0
+    let len: u64 = 0
+    if Win32Sys.windows_snapshot(mut token, mut len) != 0 { return [] }
+    parse_windows(copy_result(token, len))
+}
+
+pub fn parse_status(text: str) -> Status {
+    let status = Status { supported: !text.is_empty() }
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() < 2 { continue }
+        if parts[0] == "time" { status.time = parts[1].clone() }
+        if parts[0] == "date" { status.date = parts[1].clone() }
+        if parts[0] == "battery" { status.battery = std.num.parse_i64(parts[1]) ?? -1 }
+        if parts[0] == "ac" { status.ac = parts[1] == "1" }
+        if parts[0] == "explorer" { status.explorer = parts[1] == "1" }
+    }
+    status
+}
+
+pub fn status() -> Status needs { Win32Sys } {
+    let token: u64 = 0
+    let len: u64 = 0
+    if Win32Sys.status_snapshot(mut token, mut len) != 0 { return Status {} }
+    parse_status(copy_result(token, len))
+}
+
+pub fn activate(handle: u64) -> bool needs { Win32Sys } {
+    Win32Sys.activate_window(handle) == 0
+}
+
+pub fn close(handle: u64) -> bool needs { Win32Sys } {
+    Win32Sys.close_window(handle) == 0
+}
+
+pub fn open_path(path: str) -> bool needs { Win32Sys } {
+    Win32Sys.open_path(path) == 0
+}
+
+pub fn launch_update() -> bool needs { Win32Sys } {
+    Win32Sys.launch_update() == 0
+}
+
+pub fn start_explorer() -> bool needs { Win32Sys } {
+    Win32Sys.start_explorer() == 0
+}
+
+pub fn explorer_running() -> bool needs { Win32Sys } {
+    Win32Sys.explorer_running() == 1
+}
+
+priv fn registry(action: u32, path: str) -> str needs { Win32Sys } {
+    let token: u64 = 0
+    let len: u64 = 0
+    if Win32Sys.shell_registry(action, path, mut token, mut len) != 0 { return "" }
+    copy_result(token, len)
+}
+
+pub fn current_shell() -> str needs { Win32Sys } {
+    registry(0, "")
+}
+
+pub fn install_shell(command: str) -> str needs { Win32Sys } {
+    registry(1, command)
+}
+
+pub fn restore_shell() -> str needs { Win32Sys } {
+    registry(2, "")
+}
+
+test "parses a Win32 window snapshot" {
+    let windows = parse_windows("123\t456\t1\tVisual Studio Code\n789\t22\t2\tTerminal\n")
+    assert windows.len() == 2
+    assert windows[0].handle == 123 && windows[0].active && !windows[0].minimized
+    assert windows[1].title == "Terminal" && windows[1].minimized
+}
+
+test "parses a Win32 status snapshot" {
+    let status = parse_status("time=16.39\ndate=2026-12-30\nbattery=82\nac=1\nexplorer=1\n")
+    assert status.supported && status.time == "16.39" && status.battery == 82
+    assert status.ac && status.explorer
+}
