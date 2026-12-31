@@ -339,7 +339,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.4.5\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.5.0\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -773,5 +773,6 @@ int blood_shell_win32_action(uint32_t code,const uint8_t*path,uint64_t plen,cons
  else if(code==9){ rc=SetSuspendState(FALSE,FALSE,FALSE)?0:-1; }
  else if(code>=10&&code<=12){ HANDLE tok;TOKEN_PRIVILEGES tp;if(OpenProcessToken(GetCurrentProcess(),TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY,&tok)){LookupPrivilegeValueW(NULL,SE_SHUTDOWN_NAME,&tp.Privileges[0].Luid);tp.PrivilegeCount=1;tp.Privileges[0].Attributes=SE_PRIVILEGE_ENABLED;AdjustTokenPrivileges(tok,FALSE,&tp,0,NULL,NULL);CloseHandle(tok);} UINT f=code==10?EWX_REBOOT:code==11?EWX_SHUTDOWN:EWX_LOGOFF;rc=ExitWindowsEx(f|EWX_FORCEIFHUNG,SHTDN_REASON_MAJOR_OTHER)?0:-1; }
  else if(code>=13&&code<=16){ HWND h=(HWND)(uintptr_t)wcstoull(p,NULL,10); RECT wa;SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int w=wa.right-wa.left,hh=wa.bottom-wa.top; if(code==13)rc=SetWindowPos(h,NULL,wa.left,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==14)rc=SetWindowPos(h,NULL,wa.left+w/2,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==15)rc=ShowWindow(h,SW_MAXIMIZE)?0:-1; else rc=ShowWindow(h,SW_MINIMIZE)?0:-1; }
+ else if(code==30){ HWND h=FindWindowW(NULL,L"Blood Shell"); if(h){ typedef struct{int state;int flags;DWORD color;int anim;} ACCENT; typedef struct{int attr;void*data;size_t size;} COMP; ACCENT a={4,2,0xCC202020,0}; COMP c={19,&a,sizeof(a)}; HMODULE u=GetModuleHandleW(L"user32.dll"); typedef BOOL(WINAPI*Fn)(HWND,COMP*); Fn fn=(Fn)GetProcAddress(u,"SetWindowCompositionAttribute"); if(fn)rc=fn(h,&c)?0:-1; } }
  free(p);free(d);return rc;
 }

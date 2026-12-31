@@ -1,6 +1,6 @@
 namespace blood_shell
 
-const VERSION: str = "0.4.5"
+const VERSION: str = "0.5.0"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 
@@ -70,6 +70,8 @@ pub struct State {
     recent: Vec<str> = []
     rename: ui.TextField = ui.TextField {}
     power_menu: bool = false
+    desktop_images: Vec<ui.ImageId> = []
+    acrylic_done: bool = false
 }
 
 priv fn short_title(title: str) -> str {
@@ -439,7 +441,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let ink = if s.dark { ui.Color.srgb(238, 242, 240, 1.0) } else { ui.Color.srgb(24, 32, 30, 1.0) }
     let muted = if s.dark { ui.Color.srgb(164, 176, 171, 1.0) } else { ui.Color.srgb(91, 105, 100, 1.0) }
-    let desktop = if s.dark { ui.Color.srgb(10, 28, 48, 1.0) } else { ui.Color.srgb(220, 232, 226, 1.0) }
+    let desktop = if s.dark { ui.Color.srgb(8, 32, 64, 1.0) } else { ui.Color.srgb(198, 220, 244, 1.0) }
     let surface = if s.dark { ui.Color.srgb(32, 32, 32, 0.96) } else { ui.Color.srgb(250, 251, 249, 0.98) }
     let raised = if s.dark { ui.Color.srgb(45, 45, 45, 1.0) } else { ui.Color.srgb(238, 243, 240, 1.0) }
     let line = if s.dark { ui.Color.srgb(70, 70, 70, 1.0) } else { ui.Color.srgb(203, 214, 209, 1.0) }
@@ -489,10 +491,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         h: .Fixed(82.0), align: .Center, justify: .Center, gap: 6.0, style: desktop_icon,
                     }) { mut v =>
                         v.on_click(if item == 0 { .OpenUri("shell:RecycleBinFolder") } else { .ToggleFiles })
-                        v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                            kind: ui.IconKind.Emoji, pt_size: 30.0,
-                            tint: ui.IconTint.Native { alpha: 1.0 },
-                        })
+                        if item < s.desktop_images.len() {
+                            v.image("glyph", ui.Size { w: 40.0, h: 40.0 }, s.desktop_images[item])
+                        } else {
+                            v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
+                                kind: ui.IconKind.Emoji, pt_size: 30.0,
+                                tint: ui.IconTint.Native { alpha: 1.0 },
+                            })
+                        }
                         v.text("label", label, small)
                     }
                 }
@@ -578,7 +584,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.text("user", "●  Rezal", heading)
                             v.space()
                             v.button_box("update", "Update", .Hug, .Fixed(36.0), quiet, .Update)
-                            v.button_box("shutdown", "⏻", .Hug, .Fixed(36.0), quiet, .PowerMenu)
+                            v.button_box("shutdown", "Daya", .Hug, .Fixed(36.0), quiet, .PowerMenu)
                             v.button_box("quit", "Keluar", .Hug, .Fixed(38.0), quiet, .Quit)
                         }
                     }
@@ -644,7 +650,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                     if s.entries.is_empty() {
                                         v.text("empty", "Folder ini kosong atau tidak bisa dibaca.", small)
                                     }
-                                    for i in 0..s.entries.len() {
+for i in 0..s.entries.len() {
                                         let row_style = v.style(ui.Style {
                                             bg: .Some(if i == s.selected { ui.Color.srgb(55, 55, 55, 1.0) } else { surface }),
                                             hover_bg: .Some(raised), radius: 10.0,
@@ -720,8 +726,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         v.text("widget-clock", "${s.status.time}", title)
                         v.text("widget-date", s.status.date, heading)
                         v.text("widget-battery", if s.status.battery >= 0 { "Baterai ${s.status.battery}%" } else if s.status.ac { "Daya AC" } else { "Baterai tidak terbaca" }, body)
-                        v.button_box("widget-weather", "Cuaca", .Fill, .Fixed(40.0), quiet, .OpenUri("https://www.msn.com/weather"))
-                        v.button_box("widget-news", "Berita", .Fill, .Fixed(40.0), quiet, .OpenUri("https://www.msn.com/news"))
+                        v.button_box("widget-weather", "Cuaca\nLihat prakiraan hari ini", .Fill, .Fixed(96.0), quiet, .OpenUri("https://www.msn.com/weather"))
+                        v.button_box("widget-news", "Berita utama\nBuka MSN News", .Fill, .Fixed(96.0), quiet, .OpenUri("https://www.msn.com/news"))
                     }
                     v.button_box("panel-close", "Tutup", .Fill, .Fixed(38.0), quiet, .Panel(0))
                 }
@@ -861,6 +867,14 @@ priv fn upload_icons(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
                 }
             }
         }
+        if s.desktop_images.is_empty() {
+            for path in ["C:\\Windows\\System32\\shell32.dll", s.home.clone()] {
+                let px = win32.icon_rgba(path)
+                if px.len() == 48 * 48 * 4 {
+                    s.desktop_images.push(sh.upload_image(px.view_of(), 48, 48))
+                }
+            }
+        }
         for i in 0..s.entries.len() {
             if s.entries[i].image.is_none() {
                 let px = win32.icon_rgba(s.entries[i].icon)
@@ -871,6 +885,7 @@ priv fn upload_icons(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
         }
     })
     if uploaded { s.icons_dirty = false }
+    if !s.acrylic_done { s.acrylic_done = win32.action(30, "", "") }
 }
 
 pub fn main() -> u8 {
