@@ -467,7 +467,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.1\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.2\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -1043,6 +1043,10 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
 int32_t blood_shell_win32_start(void) {
     /* Tanpa ini status pertama melaporkan ukuran layar tervirtualisasi (salah di 125%/150%). */
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    /* ClearType mengalokasi atlas RGBA 2048x2048 plus buffer upload-nya,
+       32 MB per window. Shell ini mengejar ringan, jadi teks memakai
+       antialias grayscale dari atlas R8 yang memang sudah ada. */
+    SetEnvironmentVariableA("BLOOD_UI_CLEARTYPE", "0");
     if (InterlockedCompareExchange(&g_bridge_running, 0, 0) == 1) return 0;
     if (g_thread) {
         WaitForSingleObject(g_thread, 0);

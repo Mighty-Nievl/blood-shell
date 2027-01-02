@@ -2,7 +2,7 @@
 /// desktop, taskbar, flyout (Start dkk.), context menu, dan Penjelajah Berkas.
 namespace blood_shell
 
-const VERSION: str = "0.6.1"
+const VERSION: str = "0.6.2"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 const NONE: u64 = 18446744073709551615
@@ -151,6 +151,9 @@ pub struct State {
     glass_bar: bool = false
     glass_fly: bool = false
     glass_menu: bool = false
+    glass_tried_bar: bool = false
+    glass_tried_fly: bool = false
+    glass_tried_menu: bool = false
     role_desk: bool = false
     role_bar: bool = false
     role_fly: bool = false
@@ -903,28 +906,35 @@ priv fn shell_decl(s: State, mut sh: ui.app.Shell<Win, Msg>) {
             visible: !s.status.fullscreen,
         },
     })
-    let (fx, fy, fw, fh) = flyout_rect(s)
-    sh.window_with(.Flyout, "Blood Flyout", ui.app.WindowSpec {
-        kind: .FloatingPanel {
-            size: ui.Size { w: fw, h: fh },
-            origin: .Some(ui.app.Point { x: fx, y: fy }),
-            focus: ui.PanelFocus.Activating,
-            close: .Ask,
-            visible: s.flyout != .Closed,
-        },
-    })
-    sh.on_close(.CloseFlyout)
-    let (mw, mh) = menu_size(s)
-    sh.window_with(.Menu, "Blood Menu", ui.app.WindowSpec {
-        kind: .FloatingPanel {
-            size: ui.Size { w: mw, h: mh },
-            origin: .Some(ui.app.Point { x: s.menu.x, y: s.menu.y }),
-            focus: ui.PanelFocus.Activating,
-            close: .Ask,
-            visible: s.menu.kind != .Closed,
-        },
-    })
-    sh.on_close(.CloseMenu)
+    // Flyout dan menu hanya dideklarasikan saat terbuka. Window tersembunyi
+    // tetap mengalokasi atlas glyph, ring buffer, dan swapchain D3D12 penuh
+    // (puluhan MB per window), jadi window tertutup tidak boleh ada sama sekali.
+    if s.flyout != .Closed {
+        let (fx, fy, fw, fh) = flyout_rect(s)
+        sh.window_with(.Flyout, "Blood Flyout", ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w: fw, h: fh },
+                origin: .Some(ui.app.Point { x: fx, y: fy }),
+                focus: ui.PanelFocus.Activating,
+                close: .Ask,
+                visible: true,
+            },
+        })
+        sh.on_close(.CloseFlyout)
+    }
+    if s.menu.kind != .Closed {
+        let (mw, mh) = menu_size(s)
+        sh.window_with(.Menu, "Blood Menu", ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w: mw, h: mh },
+                origin: .Some(ui.app.Point { x: s.menu.x, y: s.menu.y }),
+                focus: ui.PanelFocus.Activating,
+                close: .Ask,
+                visible: true,
+            },
+        })
+        sh.on_close(.CloseMenu)
+    }
     if s.files_open {
         sh.window_with(.Files, "Penjelajah Berkas", ui.app.WindowSpec {
             kind: .Standard {
@@ -962,8 +972,10 @@ priv fn attach_roles(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs { 
     if !s.status.supported { return }
     if !s.role_desk && runner.is_open(.Desktop) { s.role_desk = win32.set_role("Blood Desktop", win32.ROLE_DESKTOP) }
     if !s.role_bar && runner.is_open(.Taskbar) { s.role_bar = win32.set_role("Blood Taskbar", win32.ROLE_TASKBAR) }
-    if !s.role_fly && runner.is_open(.Flyout) { s.role_fly = win32.set_role("Blood Flyout", win32.ROLE_FLYOUT) }
-    if !s.role_menu && runner.is_open(.Menu) { s.role_menu = win32.set_role("Blood Menu", win32.ROLE_FLYOUT) }
+    if !runner.is_open(.Flyout) { s.role_fly = false }
+    else if !s.role_fly { s.role_fly = win32.set_role("Blood Flyout", win32.ROLE_FLYOUT) }
+    if !runner.is_open(.Menu) { s.role_menu = false }
+    else if !s.role_menu { s.role_menu = win32.set_role("Blood Menu", win32.ROLE_FLYOUT) }
     if !runner.is_open(.Files) { s.files_role = false }
     else if !s.files_role { s.files_role = win32.set_role("Penjelajah Berkas", win32.ROLE_EXPLORER) }
 }
@@ -971,23 +983,37 @@ priv fn attach_roles(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs { 
 /// Acrylic DWM asli (Windows 11 22H2+). Di tempat lain `set_glass` menolak dan
 /// permukaan digambar solid.
 priv fn apply_glass(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
-    if s.glass_for == .Some(s.dark) { return }
-    if !(runner.is_open(.Taskbar) && runner.is_open(.Flyout) && runner.is_open(.Menu)) { return }
+    // Flyout dan menu lahir ulang tiap dibuka, jadi glass dipasang per window
+    // yang sedang terbuka dan benderanya direset saat window-nya hilang.
+    if !runner.is_open(.Flyout) { s.glass_fly = false; s.glass_tried_fly = false }
+    if !runner.is_open(.Menu) { s.glass_menu = false; s.glass_tried_menu = false }
+    let theme_changed = s.glass_for != .Some(s.dark)
+    if theme_changed { s.glass_bar = false; s.glass_fly = false; s.glass_menu = false; s.glass_tried_bar = false; s.glass_tried_fly = false; s.glass_tried_menu = false }
+    let need_bar = runner.is_open(.Taskbar) && !s.glass_tried_bar
+    let need_fly = runner.is_open(.Flyout) && !s.glass_tried_fly
+    let need_menu = runner.is_open(.Menu) && !s.glass_tried_menu
+    if !need_bar && !need_fly && !need_menu { return }
     let knobs = ui.GlassKnobs {
         glass_opacity: 1.0, frost_opacity: 1.0, tint_alpha: 0.6, corner_radius: 8.0,
         tint_rgb: if s.dark { 0x202020u32 } else { 0xF3F3F3u32 },
         style: ui.GlassStyle.Regular,
         appearance: if s.dark { ui.GlassAppearance.Dark } else { ui.GlassAppearance.Light },
     }
-    let bar = false
-    let fly = false
-    let menu = false
-    let _ = runner.with_window(.Taskbar, { mut sh => bar = sh.set_glass(knobs) })
-    let _ = runner.with_window(.Flyout, { mut sh => fly = sh.set_glass(knobs) })
-    let _ = runner.with_window(.Menu, { mut sh => menu = sh.set_glass(knobs) })
-    s.glass_bar = bar
-    s.glass_fly = fly
-    s.glass_menu = menu
+    if need_bar {
+        let bar = false
+        let _ = runner.with_window(.Taskbar, { mut sh => bar = sh.set_glass(knobs) })
+        s.glass_bar = bar; s.glass_tried_bar = true
+    }
+    if need_fly {
+        let fly = false
+        let _ = runner.with_window(.Flyout, { mut sh => fly = sh.set_glass(knobs) })
+        s.glass_fly = fly; s.glass_tried_fly = true
+    }
+    if need_menu {
+        let menu = false
+        let _ = runner.with_window(.Menu, { mut sh => menu = sh.set_glass(knobs) })
+        s.glass_menu = menu; s.glass_tried_menu = true
+    }
     s.glass_for = .Some(s.dark)
     runner.invalidate_all()
 }
