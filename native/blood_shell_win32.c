@@ -467,7 +467,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.0\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.1\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -573,6 +573,58 @@ int32_t blood_shell_win32_shell_registry(
 }
 
 
+
+/* Shortcut desktop/Explorer sering .lnk tanpa IconLocation eksplisit.
+   Factory pada .lnk memberi ikon generik, jadi target/IconLocation wajib
+   diselesaikan di sini untuk semua pemanggil, bukan hanya Start. */
+static void bs_resolve_icon_wide(const wchar_t *wide, wchar_t *answer, size_t cap) {
+    wcsncpy(answer, wide, cap - 1);
+    answer[cap - 1] = 0;
+    size_t len = wcslen(wide);
+    if (len > 4 && _wcsicmp(wide + len - 4, L".url") == 0) {
+        wchar_t icon[MAX_PATH * 2] = {0};
+        if (GetPrivateProfileStringW(L"InternetShortcut", L"IconFile", L"", icon,
+                (DWORD)(sizeof(icon) / sizeof(icon[0])), wide) && icon[0]) {
+            wchar_t expanded[MAX_PATH * 2] = {0};
+            ExpandEnvironmentStringsW(icon, expanded,
+                (DWORD)(sizeof(expanded) / sizeof(expanded[0])));
+            int index = GetPrivateProfileIntW(L"InternetShortcut", L"IconIndex", 0, wide);
+            _snwprintf(answer, cap - 1, L"%s,%d", expanded, index);
+            answer[cap - 1] = 0;
+        }
+        return;
+    }
+    if (!(len > 4 && _wcsicmp(wide + len - 4, L".lnk") == 0)) return;
+    IShellLinkW *link = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IShellLinkW, (void **)&link)) || !link) return;
+    IPersistFile *file = NULL;
+    if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPersistFile, (void **)&file)) && file) {
+        if (SUCCEEDED(file->lpVtbl->Load(file, wide, STGM_READ))) {
+            wchar_t icon[MAX_PATH * 2] = {0};
+            int index = 0;
+            if (SUCCEEDED(link->lpVtbl->GetIconLocation(link, icon,
+                    (int)(sizeof(icon) / sizeof(icon[0])), &index)) && icon[0]) {
+                wchar_t expanded[MAX_PATH * 2] = {0};
+                ExpandEnvironmentStringsW(icon, expanded,
+                    (DWORD)(sizeof(expanded) / sizeof(expanded[0])));
+                _snwprintf(answer, cap - 1, L"%s,%d", expanded, index);
+                answer[cap - 1] = 0;
+            } else {
+                wchar_t target[MAX_PATH * 2] = {0};
+                WIN32_FIND_DATAW found = {0};
+                if (SUCCEEDED(link->lpVtbl->GetPath(link, target,
+                        (int)(sizeof(target) / sizeof(target[0])), &found, 0)) && target[0]) {
+                    wcsncpy(answer, target, cap - 1);
+                    answer[cap - 1] = 0;
+                }
+            }
+        }
+        file->lpVtbl->Release(file);
+    }
+    link->lpVtbl->Release(link);
+}
+
 int32_t blood_shell_win32_resolve_icon(
     const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
 ) {
@@ -581,43 +633,10 @@ int32_t blood_shell_win32_resolve_icon(
     *out_len = 0;
     wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
     if (!wide) return -2;
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     wchar_t answer[MAX_PATH * 2];
-    wcsncpy(answer, wide, sizeof(answer) / sizeof(answer[0]) - 1);
-    answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
-    size_t len = wcslen(wide);
-    if (len > 4 && _wcsicmp(wide + len - 4, L".lnk") == 0) {
-        HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-        IShellLinkW *link = NULL;
-        if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
-                &IID_IShellLinkW, (void **)&link)) && link) {
-            IPersistFile *file = NULL;
-            if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPersistFile, (void **)&file)) && file) {
-                if (SUCCEEDED(file->lpVtbl->Load(file, wide, STGM_READ))) {
-                    wchar_t icon[MAX_PATH * 2] = {0};
-                    int index = 0;
-                    if (SUCCEEDED(link->lpVtbl->GetIconLocation(link, icon,
-                            (int)(sizeof(icon) / sizeof(icon[0])), &index)) && icon[0]) {
-                        wchar_t expanded[MAX_PATH * 2] = {0};
-                        ExpandEnvironmentStringsW(icon, expanded,
-                            (DWORD)(sizeof(expanded) / sizeof(expanded[0])));
-                        _snwprintf(answer, sizeof(answer) / sizeof(answer[0]) - 1, L"%s,%d", expanded, index);
-                        answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
-                    } else {
-                        wchar_t target[MAX_PATH * 2] = {0};
-                        WIN32_FIND_DATAW found = {0};
-                        if (SUCCEEDED(link->lpVtbl->GetPath(link, target,
-                                (int)(sizeof(target) / sizeof(target[0])), &found, 0)) && target[0]) {
-                            wcsncpy(answer, target, sizeof(answer) / sizeof(answer[0]) - 1);
-                            answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
-                        }
-                    }
-                }
-                file->lpVtbl->Release(file);
-            }
-            link->lpVtbl->Release(link);
-        }
-        if (init == S_OK || init == S_FALSE) CoUninitialize();
-    }
+    bs_resolve_icon_wide(wide, answer, sizeof(answer) / sizeof(answer[0]));
+    if (init == S_OK || init == S_FALSE) CoUninitialize();
     free(wide);
     BsBuffer out = {0};
     bs_buffer_append_utf16(&out, answer);
@@ -716,7 +735,9 @@ int32_t blood_shell_win32_icon_rgba(
     if (!wide) return -2;
     HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     bool ok = false;
-    wchar_t *comma = wcsrchr(wide, L',');
+    wchar_t resolved[MAX_PATH * 2];
+    bs_resolve_icon_wide(wide, resolved, sizeof(resolved) / sizeof(resolved[0]));
+    wchar_t *comma = wcsrchr(resolved, L',');
     /* ",N" hanya indeks ikon bila SEMUA sisanya angka; "laporan,2024.pdf" tetap jalur. */
     bool indexed = false;
     if (comma && comma[1]) {
@@ -727,13 +748,14 @@ int32_t blood_shell_win32_icon_rgba(
     if (indexed) {
         HICON icon = NULL;
         *comma = 0;
-        PrivateExtractIconsW(wide, _wtoi(comma + 1), (int)size, (int)size, &icon, NULL, 1, 0);
+        PrivateExtractIconsW(resolved, _wtoi(comma + 1), (int)size, (int)size, &icon, NULL, 1, 0);
         if (icon) { ok = bs_icon_from_handle(icon, (int)size, out); DestroyIcon(icon); }
+        if (!ok) ok = bs_icon_from_factory(resolved, (int)size, out);
     } else {
-        ok = bs_icon_from_factory(wide, (int)size, out);
+        ok = bs_icon_from_factory(resolved, (int)size, out);
         if (!ok) {
             SHFILEINFOW info = {0};
-            if (SHGetFileInfoW(wide, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) && info.hIcon) {
+            if (SHGetFileInfoW(resolved, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) && info.hIcon) {
                 ok = bs_icon_from_handle(info.hIcon, (int)size, out);
                 DestroyIcon(info.hIcon);
             }

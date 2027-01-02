@@ -2,7 +2,7 @@
 /// desktop, taskbar, flyout (Start dkk.), context menu, dan Penjelajah Berkas.
 namespace blood_shell
 
-const VERSION: str = "0.6.0"
+const VERSION: str = "0.6.1"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 const NONE: u64 = 18446744073709551615

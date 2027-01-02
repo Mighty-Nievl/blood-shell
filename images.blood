@@ -125,6 +125,38 @@ priv fn cover(move picture: image.Image, w: f32, h: f32) -> image.Image {
     image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: out }
 }
 
+/// Turunkan wallpaper ke piksel layar sebelum upload. Tekstur resolusi penuh
+/// (sering 4K) ditahan GPU dan salinan CPU-nya menaikkan WorkingSet ratusan MB.
+priv fn fit_screen(move picture: image.Image, w: f32, h: f32) -> image.Image {
+    let tw = w.to_u64()
+    let th = h.to_u64()
+    let iw = picture.w.to_u64()
+    let ih = picture.h.to_u64()
+    if tw == 0 || th == 0 || iw == 0 || ih == 0 { return picture }
+    if iw <= tw && ih <= th { return cover(picture, w, h) }
+    let target = w / h
+    let cw = iw
+    let ch = ih
+    if iw.to_f32() / ih.to_f32() > target { cw = (ih.to_f32() * target).to_u64() }
+    else { ch = (iw.to_f32() / target).to_u64() }
+    let x0 = (iw - cw) / 2
+    let y0 = (ih - ch) / 2
+    let out: Vec<u8> = []
+    let source = picture.pixels.view_of()
+    for y in 0..th {
+        let sy = y0 + (y * ch) / th
+        for x in 0..tw {
+            let sx = x0 + (x * cw) / tw
+            let at = (sy * iw + sx) * 4
+            out.push(source[at])
+            out.push(source[at + 1])
+            out.push(source[at + 2])
+            out.push(255u8)
+        }
+    }
+    image.Image { w: tw.to_u32(), h: th.to_u32(), pixels: out }
+}
+
 priv fn solid_pixel(r: u8, g: u8, b: u8) -> image.Image {
     image.Image { w: 1u32, h: 1u32, pixels: [r, g, b, 255u8].to_vec() }
 }
@@ -162,16 +194,28 @@ priv fn sync_images(mut s: State, mut runner: ui.app.Runner<Win, Msg>) -> bool n
             if win == .Files { s.files_role = false }
             continue
         }
+        let wanted = wanted_icons(s, win)
         let missing: Vec<str> = []
-        for source in wanted_icons(s, win) {
+        for source in wanted {
             if !s.gfx[at].contains(source) { missing.push(source.clone()) }
         }
+        let stale: Vec<str> = []
+        for have in s.gfx[at].keys() {
+            let keep = false
+            for source in wanted { if have == source { keep = true } }
+            if !keep { stale.push(have.clone()) }
+        }
         let paint_wall = win == .Desktop && s.wallpaper_for != .Some(s.dark)
-        if missing.is_empty() && !paint_wall { continue }
+        if missing.is_empty() && stale.is_empty() && !paint_wall { continue }
         if missing.len() > 16 { more = true }
         let (sw, sh_h) = screen(s)
-        let size: u32 = if win == .Desktop || win == .Flyout { 64 } else { 48 }
+        let size: u32 = if win == .Desktop { 48 } else if win == .Flyout || win == .Taskbar { 40 } else { 32 }
         let ran = runner.with_window(win, { mut sh =>
+            for have in stale {
+                let old = s.gfx[at].get(have) ?? ui.ImageId.none()
+                if !old.is_none() { sh.release_image(old) }
+                s.gfx[at].remove(have)
+            }
             let done: u64 = 0
             for source in missing {
                 if done >= 16 { break }
@@ -183,7 +227,8 @@ priv fn sync_images(mut s: State, mut runner: ui.app.Runner<Win, Msg>) -> bool n
                     pixels = got
                     px = got_size
                 } else {
-                    let path = if source == "@drive" { "C:\\" } else { source.clone() }
+                    let raw = if source == "@drive" { "C:\\" } else { source.clone() }
+                    let path = win32.resolve_icon(raw)
                     pixels = win32.icon_rgba(path, size)
                 }
                 let id = if pixels.len() == px.to_u64() * px.to_u64() * 4 {
@@ -194,7 +239,7 @@ priv fn sync_images(mut s: State, mut runner: ui.app.Runner<Win, Msg>) -> bool n
                 s.gfx[at].insert(source.clone(), id)
             }
             if paint_wall {
-                let picture = cover(desktop_wallpaper(s.dark), sw, sh_h)
+                let picture = fit_screen(desktop_wallpaper(s.dark), sw, sh_h)
                 if !s.wallpaper.is_none() { sh.release_image(s.wallpaper) }
                 s.wallpaper = sh.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
                 s.wallpaper_for = .Some(s.dark)
