@@ -29,11 +29,11 @@ priv fn draw_desktop(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Do(.Desktop, .Paste))
     v.stack("desktop", ui.Box { h: .Fill, style: back }) { mut v =>
         if !s.wallpaper.is_none() {
-            v.image("wallpaper", ui.Size { w: sw, h: sh }, s.wallpaper)
+            v.image("wallpaper", ui.Size { w: sw, h: sh - TASKBAR_H }, s.wallpaper)
         }
         let rows = desk_rows(s)
         let columns = (s.desk.len() + rows - 1) / rows
-        v.row("icons", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 48.0 } }) { mut v =>
+        v.row("icons", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             for c in 0..columns {
                 v.col("column-${c}", ui.Box { w: .Fixed(CELL_W), gap: 4.0 }) { mut v =>
                     for r in 0..rows {
@@ -46,7 +46,7 @@ priv fn draw_desktop(s: State, mut v: ui.View<Msg>) {
         }
         if !s.notice.is_empty() {
             let toast = card_style(mut v, p, 8.0)
-            v.col("toast", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 60.0 } }) { mut v =>
+            v.col("toast", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
                 v.text_box("notice", s.notice, .Hug, .Fixed(40.0), toast)
             }
         }

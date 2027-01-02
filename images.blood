@@ -239,7 +239,7 @@ priv fn sync_images(mut s: State, mut runner: ui.app.Runner<Win, Msg>) -> bool n
                 s.gfx[at].insert(source.clone(), id)
             }
             if paint_wall {
-                let picture = fit_screen(desktop_wallpaper(s.dark), sw, sh_h)
+                let picture = fit_screen(desktop_wallpaper(s.dark), sw, sh_h - TASKBAR_H)
                 if !s.wallpaper.is_none() { sh.release_image(s.wallpaper) }
                 s.wallpaper = sh.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
                 s.wallpaper_for = .Some(s.dark)

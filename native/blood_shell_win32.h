@@ -10,6 +10,7 @@ extern "C" {
 /* Return 0 on success, negative on failure, -1 when unsupported. */
 int32_t blood_shell_win32_start(void);
 int32_t blood_shell_win32_stop(void);
+int32_t blood_shell_win32_trim_memory(void);
 
 /* Returns 1 and fills out_code when an event is queued, 0 when empty. */
 int32_t blood_shell_win32_poll_event(uint32_t *out_code);

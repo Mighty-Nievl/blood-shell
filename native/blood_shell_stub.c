@@ -10,6 +10,7 @@ static int32_t unsupported_snapshot(uint64_t *out_token, uint64_t *out_len) {
 
 int32_t blood_shell_win32_start(void) { return -1; }
 int32_t blood_shell_win32_stop(void) { return 0; }
+int32_t blood_shell_win32_trim_memory(void) { return 0; }
 
 int32_t blood_shell_win32_poll_event(uint32_t *out_code) {
     if (out_code) *out_code = 0;

@@ -467,7 +467,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.2\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.3\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -1066,6 +1066,13 @@ int32_t blood_shell_win32_start(void) {
     CloseHandle(g_ready);
     g_ready = NULL;
     return InterlockedCompareExchange(&g_bridge_failed, 0, 0) == 1 ? -3 : 0;
+}
+
+/* Lepas halaman transien (dekode wallpaper, ekstraksi ikon, window flyout
+   yang sudah tutup) kembali ke Windows. Halaman yang masih dipakai akan
+   fault masuk lagi saat disentuh; commit tidak berubah. */
+int32_t blood_shell_win32_trim_memory(void) {
+    return SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1) ? 0 : -1;
 }
 
 int32_t blood_shell_win32_stop(void) {

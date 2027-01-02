@@ -3,6 +3,7 @@ namespace blood_shell.win32
 pub extern service Win32Sys {
     fn start() -> i32 = "blood_shell_win32_start"
     fn stop() -> i32 = "blood_shell_win32_stop"
+    fn trim_memory() -> i32 = "blood_shell_win32_trim_memory"
     fn poll_event(mut out_code: u32) -> i32 = "blood_shell_win32_poll_event"
     fn windows_snapshot(mut out_token: u64, mut out_len: u64) -> i32 =
         "blood_shell_win32_windows_snapshot"
@@ -223,6 +224,10 @@ pub fn set_role(title: str, role: u32) -> bool needs { Win32Sys } {
 
 pub fn focus_window(title: str) -> bool needs { Win32Sys } {
     Win32Sys.focus_window(title) == 0
+}
+
+pub fn trim_memory() needs { Win32Sys } {
+    let _ = Win32Sys.trim_memory()
 }
 
 pub fn launch_update() -> bool needs { Win32Sys } {

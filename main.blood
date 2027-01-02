@@ -2,7 +2,7 @@
 /// desktop, taskbar, flyout (Start dkk.), context menu, dan Penjelajah Berkas.
 namespace blood_shell
 
-const VERSION: str = "0.6.2"
+const VERSION: str = "0.6.3"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
 const NONE: u64 = 18446744073709551615
@@ -145,6 +145,7 @@ pub struct State {
     focus_wait: u64 = 0
     gfx: Vec<Map<str, ui.ImageId>> = []
     images_dirty: bool = true
+    trimmed: bool = false
     wallpaper: ui.ImageId = ui.ImageId.none()
     wallpaper_for: Option<bool> = .None
     glass_for: Option<bool> = .None
@@ -891,7 +892,7 @@ priv fn shell_decl(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let (sw, sh_h) = screen(s)
     sh.window_with(.Desktop, "Blood Desktop", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.Size { w: sw, h: sh_h },
+            initial_size: ui.Size { w: sw, h: sh_h - TASKBAR_H },
             initial_origin: .Some(ui.app.Point { x: 0.0, y: 0.0 }),
             close: .Ask,
         },
@@ -1065,6 +1066,13 @@ priv fn after_turn(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
         }
     }
 
+    // Window sementara terbuka berarti halaman baru disentuh; begitu semua
+    // tertutup dan gambar selesai dimuat, lepas halaman transiennya sekali.
+    if s.flyout != .Closed || s.menu.kind != .Closed || s.files_open { s.trimmed = false }
+    else if !s.images_dirty && !s.trimmed {
+        win32.trim_memory()
+        s.trimmed = true
+    }
     if s.images_dirty {
         s.images_dirty = sync_images(mut s, mut runner)
         if s.images_dirty { runner.wake_now() }
