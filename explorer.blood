@@ -1,0 +1,277 @@
+/// Penjelajah Berkas: tab, navigasi, remah roti, command bar, sidebar, dan tampilan
+/// Detail. Window-nya window Windows biasa (tombol caption, Snap, taskbar).
+namespace blood_shell
+
+priv struct Place {
+    label: str = ""
+    path: str = ""
+}
+
+priv fn places(s: State) -> Vec<Place> {
+    let out: Vec<Place> = []
+    out.push(Place { label: "Beranda", path: s.home.clone() })
+    out.push(Place { label: "Desktop", path: std.path.join(s.home, "Desktop") })
+    out.push(Place { label: "Unduhan", path: std.path.join(s.home, "Downloads") })
+    out.push(Place { label: "Dokumen", path: std.path.join(s.home, "Documents") })
+    out.push(Place { label: "Gambar", path: std.path.join(s.home, "Pictures") })
+    out.push(Place { label: "Musik", path: std.path.join(s.home, "Music") })
+    out.push(Place { label: "Video", path: std.path.join(s.home, "Videos") })
+    out.push(Place { label: "PC Ini", path: PC.clone() })
+    out
+}
+
+/// Di Windows ikon folder khusus (Unduhan, Gambar, ...) diambil dari shell.
+priv fn place_icon(path: str) -> str {
+    if path == PC { "@drive" }
+    else if std.os.target() is .Windows { path.clone() }
+    else { "@folder" }
+}
+
+priv fn rename_key_files(index: u64) -> ui.Id {
+    ui.key("explorer").child("body").child("main").child("list").child("r-${index}").child("name").child("rename")
+}
+
+priv fn tool_button(mut v: ui.View<Msg>, p: Palette, key: str, icon: Glyph, on: bool, move msg: Msg) {
+    let quiet = flat_style(mut v, p, 4.0)
+    v.col(key, ui.Box { w: .Fixed(34.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+        v.on_click(move msg)
+        glyph(mut v, "g", icon, 16.0, if on { p.text } else { p.stroke })
+    }
+}
+
+priv fn draw_explorer(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let base = v.style(ui.Style { bg: .Some(if s.dark { rgb(26, 26, 26) } else { rgb(232, 232, 232) }), color: .Some(p.text) })
+    v.key(.Enter, ui.Mods {}, .OpenSelected)
+    v.key(.Enter, ui.Mods { opt: true }, .Do(.Files, .Properties))
+    v.key(.Backspace, ui.Mods {}, .Back)
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Forward)
+    v.key(.Up, ui.Mods { opt: true }, .Up)
+    v.key(.Up, ui.Mods {}, .SelectStep(-1))
+    v.key(.Down, ui.Mods {}, .SelectStep(1))
+    v.key(.F { n: 2 }, ui.Mods {}, .Do(.Files, .Rename))
+    v.key(.F { n: 5 }, ui.Mods {}, .Do(.Files, .Refresh))
+    v.key(.Delete, ui.Mods {}, .Do(.Files, .Delete))
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Do(.Files, .Copy))
+    v.key(.Char { ch: 'x' }, ui.Mods { cmd: true }, .Do(.Files, .Cut))
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Do(.Files, .Paste))
+    v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .NewTab)
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseCurrentTab)
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, .Do(.Files, .NewFolder))
+    v.col("explorer", ui.Box { h: .Fill, style: base }) { mut v =>
+        tab_strip(s, mut v, p)
+        address_bar(s, mut v, p)
+        command_bar(s, mut v, p)
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            side_bar(s, mut v, p)
+            file_list(s, mut v, p)
+        }
+        status_bar(s, mut v, p)
+    }
+}
+
+priv fn tab_strip(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let quiet = flat_style(mut v, p, 6.0)
+    let front = v.style(ui.Style { bg: .Some(p.layer), radius: 8.0 })
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    v.row("tabs", ui.Box { h: .Fixed(40.0), align: .End, gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..s.tabs.len() {
+            let path = s.tabs[i].path.clone()
+            v.row("tab-${i}", ui.Box { w: .Fixed(if s.tabs.len() > 4 { 140.0 } else { 210.0 }), h: .Fixed(34.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: if i == s.tab { front } else { quiet } }) { mut v =>
+                draw_icon(mut v, s, .Files, "icon", place_icon(path), 16.0)
+                v.text("title", elide(folder_title(s, path), if s.tabs.len() > 4 { 12 } else { 22 }), ink)
+                v.space()
+                v.col("close", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                    v.on_click(.CloseTab(i))
+                    glyph(mut v, "g", .Close, 11.0, p.text2)
+                }
+            }
+            v.on_click(.Tab(i))
+        }
+        v.col("add", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+            v.on_click(.NewTab)
+            glyph(mut v, "g", .Plus, 14.0, p.text)
+        }
+    }
+}
+
+priv fn address_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let bar = v.style(ui.Style { bg: .Some(p.layer) })
+    let box_style = v.style(ui.Style { bg: .Some(p.card), radius: 4.0, border_w: 1.0, border: .Some(p.stroke), clip_children: true })
+    let crumb = flat_style(mut v, p, 3.0)
+    let input = card_style(mut v, p, 4.0)
+    let (sw, _sh) = screen(s)
+    let tab_ok = s.tab < s.tabs.len()
+    let can_back = tab_ok && !s.tabs[s.tab].back.is_empty()
+    let can_forward = tab_ok && !s.tabs[s.tab].forward.is_empty()
+    v.row("address", ui.Box { h: .Fixed(46.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+        tool_button(mut v, p, "back", .Left, can_back, .Back)
+        tool_button(mut v, p, "forward", .Right, can_forward, .Forward)
+        tool_button(mut v, p, "up", .Up, current_path(s) != PC, .Up)
+        tool_button(mut v, p, "refresh", .Refresh, true, .Do(.Files, .Refresh))
+        v.row("crumbs", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0), style: box_style }) { mut v =>
+            let trail = crumbs(s)
+            let keep: u64 = if sw < 1100.0 { 3 } else { 4 }
+            let from = if trail.len() > keep { trail.len() - keep } else { 0 }
+            if from > 0 {
+                v.button_box("more", "…", .Hug, .Fixed(26.0), crumb, .Go(trail[from - 1].1.clone()))
+            }
+            for i in from..trail.len() {
+                if i > from || from > 0 { glyph(mut v, "sep-${i}", .Right, 10.0, p.text2) }
+                v.button_box("c-${i}", elide(trail[i].0, 24), .Hug, .Fixed(26.0), crumb, .Go(trail[i].1.clone()))
+            }
+        }
+        v.text_field("filter", "Cari di folder ini", s.filter, ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(32.0), style: input }, filter_changed)
+    }
+}
+
+priv fn command_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let bar = v.style(ui.Style { bg: .Some(p.layer) })
+    let quiet = flat_style(mut v, p, 4.0)
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let line = v.style(ui.Style { bg: .Some(p.stroke) })
+    let writable = current_path(s) != PC
+    let picked = writable && s.selected < s.entries.len()
+    v.col("commands", ui.Box { h: .Fixed(46.0), style: bar }) { mut v =>
+        v.col("top-line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+        v.row("buttons", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.row("new", ui.Box { w: .Fixed(92.0), h: .Fixed(32.0), align: .Center, justify: .Center, gap: 8.0, style: quiet }) { mut v =>
+                v.on_click(.Do(.Files, .NewFolder))
+                glyph(mut v, "g", .Plus, 14.0, p.accent)
+                v.text("t", "Baru", ink)
+            }
+            v.col("sep-a", ui.Box { w: .Fixed(1.0), h: .Fixed(22.0), style: line }) { mut _v => }
+            tool_button(mut v, p, "cut", .Cut, picked, .Do(.Files, .Cut))
+            tool_button(mut v, p, "copy", .Copy, picked, .Do(.Files, .Copy))
+            tool_button(mut v, p, "paste", .Paste, writable, .Do(.Files, .Paste))
+            tool_button(mut v, p, "rename", .Rename, picked, .Do(.Files, .Rename))
+            tool_button(mut v, p, "delete", .Trash, picked, .Do(.Files, .Delete))
+            v.col("sep-b", ui.Box { w: .Fixed(1.0), h: .Fixed(22.0), style: line }) { mut _v => }
+            v.row("sort", ui.Box { w: .Fixed(104.0), h: .Fixed(32.0), align: .Center, justify: .Center, gap: 8.0, style: quiet }) { mut v =>
+                glyph(mut v, "g", .Sort, 14.0, p.text)
+                v.text("t", "Urutkan", ink)
+                glyph(mut v, "d", .Down, 10.0, p.text2)
+            }
+            v.on_input({ move ev => match ev.kind {
+                .Down { button: .Left, .. } => .Send(.OpenMenu(.Files, MenuReq { kind: .Sort, index: 0, x: ev.rect.x, y: ev.rect.y + ev.rect.h }))
+                _ => .Pass
+            } })
+            v.row("hidden", ui.Box { w: .Fixed(132.0), h: .Fixed(32.0), align: .Center, justify: .Center, gap: 8.0, style: quiet }) { mut v =>
+                v.on_click(.Do(.Files, .ToggleHidden))
+                glyph(mut v, "g", if s.show_hidden { .Check } else { .Eye }, 14.0, p.text)
+                v.text("t", "Tersembunyi", ink)
+            }
+            v.space()
+            tool_button(mut v, p, "props", .Info, writable, .Do(.Files, .Properties))
+        }
+        v.col("bottom-line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+    }
+}
+
+priv fn side_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let back = v.style(ui.Style { bg: .Some(p.base) })
+    let quiet = flat_style(mut v, p, 4.0)
+    let chosen = v.style(ui.Style { bg: .Some(p.selected), hover_bg: .Some(p.selected), radius: 4.0 })
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let here = current_path(s)
+    let list = places(s)
+    v.col("side", ui.Box { w: .Fixed(190.0), h: .Fill, gap: 2.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        for i in 0..list.len() {
+            let path = list[i].path.clone()
+            v.row("p-${i}", ui.Box { h: .Fixed(30.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if path == here { chosen } else { quiet } }) { mut v =>
+                draw_icon(mut v, s, .Files, "icon", place_icon(path), 18.0)
+                v.text("t", list[i].label, ink)
+            }
+            v.on_click(.Go(path))
+        }
+    }
+}
+
+priv fn column_head(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label: str, column: u64, w: ui.Sizing) {
+    let quiet = flat_style(mut v, p, 3.0)
+    let ink = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    v.row(key, ui.Box { w, h: .Fixed(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: quiet }) { mut v =>
+        v.on_click(.SortBy(column))
+        v.text("t", label, ink)
+        if s.sort_key == column {
+            glyph(mut v, "arrow", if s.sort_desc { .Down } else { .Up }, 10.0, p.text2)
+        }
+    }
+}
+
+priv fn file_list(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let back = v.style(ui.Style { bg: .Some(p.base) })
+    let quiet = flat_style(mut v, p, 4.0)
+    let chosen = v.style(ui.Style { bg: .Some(p.selected), hover_bg: .Some(p.selected), radius: 4.0 })
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let dim = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    let input = card_style(mut v, p, 2.0)
+    let (sw, sh) = screen(s)
+    // Lebar window diambil dari view supaya kolom menyesuaikan saat di-resize.
+    let width = v.width()
+    let wide = (if width > 0.0 { width } else { least(1040.0, sw - 80.0) }) - 190.0
+    let show_date = wide > 420.0
+    let show_kind = wide > 560.0
+    let name_chars = ((wide - 420.0) / 7.0).to_u64() + 16
+    v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 0.0 }, style: back }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
+            column_head(s, mut v, p, "name", "Nama", 0, .Fill)
+            if show_date { column_head(s, mut v, p, "date", "Tanggal diubah", 1, .Fixed(140.0)) }
+            if show_kind { column_head(s, mut v, p, "kind", "Jenis", 2, .Fixed(120.0)) }
+            column_head(s, mut v, p, "size", "Ukuran", 3, .Fixed(80.0))
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            if s.entries.is_empty() {
+                v.text_box("empty", if s.filter.value.is_empty() { "Folder ini kosong." } else { "Tidak ada item yang cocok." }, .Fill, .Fixed(48.0), dim)
+            }
+            for i in 0..s.entries.len() {
+                let entry = s.entries[i]
+                let renaming = s.renaming == i
+                v.row("r-${i}", ui.Box { h: .Fixed(28.0), align: .Center, style: if s.selected == i { chosen } else { quiet } }) { mut v =>
+                    v.row("name", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                        draw_icon(mut v, s, .Files, "icon", entry.icon, 18.0)
+                        if renaming {
+                            v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { w: .Fixed(260.0), h: .Fixed(24.0), style: input }, rename_changed)
+                            v.on_key(.Enter, ui.Mods {}, .RenameApply)
+                            v.on_key(.Escape, ui.Mods {}, .Escape)
+                        } else {
+                            v.text("t", elide(entry.name, name_chars), ink)
+                        }
+                    }
+                    if show_date { v.text_box("date", entry.modified_text, .Fixed(140.0), .Fixed(18.0), dim) }
+                    if show_kind { v.text_box("kind", elide(entry.kind, 18), .Fixed(120.0), .Fixed(18.0), dim) }
+                    v.text_box("size", entry.size_text, .Fixed(80.0), .Fixed(18.0), dim)
+                }
+                if !renaming {
+                    v.on_input({ move ev => match ev.kind {
+                        .Down { button: .Right, .. } => menu_at(.Files, .FileItem, i, ev)
+                        .Down { button: .Left, clicks } => .Send(if clicks >= 2 { .Open(i) } else { .Select(i) })
+                        _ => .Pass
+                    } })
+                }
+            }
+            // Area kosong di bawah daftar: klik membatalkan pilihan.
+            v.col("rest", ui.Box { h: .Fixed(most(120.0, sh - 260.0 - s.entries.len().to_f32() * 29.0)) }) { mut _v => }
+            v.on_click(.Select(NONE))
+        }
+    }
+    v.on_input({ move ev => match ev.kind {
+        .Down { button: .Right, .. } => menu_at(.Files, .FolderBlank, 0, ev)
+        _ => .Pass
+    } })
+}
+
+priv fn status_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let bar = v.style(ui.Style { bg: .Some(p.base) })
+    let dim = text_style(mut v, p.text2, 11.0, ui.FACE_REGULAR)
+    v.row("status", ui.Box { h: .Fixed(24.0), align: .Center, gap: 18.0, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+        v.text("count", "${s.entries.len()} item", dim)
+        if s.selected < s.entries.len() {
+            v.text("picked", "1 item dipilih  ${s.entries[s.selected].size_text}", dim)
+        }
+        v.space()
+        if !s.notice.is_empty() { v.text("notice", s.notice, dim) }
+    }
+}

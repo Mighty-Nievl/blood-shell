@@ -1,7 +1,15 @@
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef UNICODE
 #define UNICODE
+#endif
+#ifndef _UNICODE
 #define _UNICODE
+#endif
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #define _WIN32_IE 0x0A00
@@ -10,11 +18,14 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <dwmapi.h>
 BOOL WINAPI SetSuspendState(BOOL,BOOL,BOOL);
 #include <shlobj.h>
 #include <objbase.h>
 #include <tlhelp32.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,6 +41,16 @@ BOOL WINAPI SetSuspendState(BOOL,BOOL,BOOL);
 #define BS_EVENT_TRAY_CLICK 4u
 #define BS_EVENT_TRAY_DOUBLE 5u
 #define BS_EVENT_TRAY_RIGHT 6u
+
+#define BS_EVENT_WIN_KEY 7u
+#define BS_EVENT_WIN_E 8u
+#define BS_EVENT_WIN_D 9u
+
+#define BS_ROLE_DESKTOP 1u
+#define BS_ROLE_TASKBAR 2u
+#define BS_ROLE_FLYOUT 3u
+#define BS_ROLE_EXPLORER 4u
+#define BS_TASKBAR_DIP 48
 
 #define BS_TRAY_MESSAGE (WM_APP + 41)
 #define BS_TRAY_ID 1u
@@ -67,6 +88,17 @@ static HANDLE g_ready = NULL;
 static HWND g_bridge_window = NULL;
 static volatile LONG g_bridge_running = 0;
 static volatile LONG g_bridge_failed = 0;
+static HHOOK g_key_hook = NULL;
+static bool g_win_down = false;
+static bool g_win_used = false;
+static RECT g_saved_work = {0};
+static bool g_work_changed = false;
+
+/* GUID lokal supaya tidak bergantung pada INITGUID. */
+static const GUID BS_CLSID_MMDeviceEnumerator = {0xBCDE0395,0xE52F,0x467C,{0x8E,0x3D,0xC4,0x57,0x92,0x91,0x69,0x2E}};
+static const GUID BS_IID_IMMDeviceEnumerator = {0xA95664D2,0x9614,0x4F35,{0xA7,0x46,0xDE,0x8D,0xB6,0x36,0x17,0xE6}};
+static const GUID BS_IID_IAudioEndpointVolume = {0x5CDF2C82,0x841E,0x4546,{0x97,0x22,0x0C,0xF7,0x40,0x78,0x22,0x9A}};
+static const GUID BS_IID_IShellItemImageFactory = {0xbcc18b79,0xba16,0x442f,{0x80,0xc4,0x8a,0x59,0xc3,0x0c,0x46,0x3b}};
 
 static void bs_push_event(uint32_t code) {
     AcquireSRWLockExclusive(&g_event_lock);
@@ -209,35 +241,48 @@ static wchar_t *bs_utf8_bs_utf8_to_wide(const uint8_t *text, uint64_t len) {
     return wide;
 }
 
+/* Seperti konversi di atas, tetapi string kosong sah (bukan NULL). */
+static wchar_t *bs_wide_or_empty(const uint8_t *text, uint64_t len) {
+    if (len == 0) return (wchar_t *)calloc(1, sizeof(wchar_t));
+    return bs_utf8_bs_utf8_to_wide(text, len);
+}
+
 typedef struct BsWindowScan {
     BsBuffer out;
     HWND foreground;
     size_t count;
 } BsWindowScan;
 
+static bool bs_is_app_window(HWND hwnd) {
+    if (!IsWindowVisible(hwnd) || hwnd == g_bridge_window) return false;
+    LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex_style & WS_EX_TOOLWINDOW) return false;
+    HWND owner = GetWindow(hwnd, GW_OWNER);
+    if (owner && !(ex_style & WS_EX_APPWINDOW)) return false;
+    if (GetWindowTextLengthW(hwnd) <= 0) return false;
+    wchar_t cls[64] = {0};
+    GetClassNameW(hwnd, cls, 64);
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) return false;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
+    return true;
+}
+
 static BOOL CALLBACK bs_enum_window(HWND hwnd, LPARAM param) {
     BsWindowScan *scan = (BsWindowScan *)param;
     if (scan->count >= BS_MAX_WINDOWS) return FALSE;
-    if (!IsWindowVisible(hwnd) || hwnd == g_bridge_window) return TRUE;
-    LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (ex_style & WS_EX_TOOLWINDOW) return TRUE;
-    HWND owner = GetWindow(hwnd, GW_OWNER);
-    if (owner && !(ex_style & WS_EX_APPWINDOW)) return TRUE;
+    if (!bs_is_app_window(hwnd)) return TRUE;
 
     wchar_t title[BS_MAX_TITLE];
-    int title_len = GetWindowTextW(hwnd, title, (int)(sizeof(title) / sizeof(title[0])));
-    if (title_len <= 0) return TRUE;
+    if (GetWindowTextW(hwnd, title, (int)(sizeof(title) / sizeof(title[0]))) <= 0) return TRUE;
+    if (wcscmp(title, L"Blood Desktop") == 0) return TRUE;
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == GetCurrentProcessId()) return TRUE;
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
-        return TRUE;
-    }
     unsigned flags = 0;
     if (hwnd == scan->foreground) flags |= 1u;
     if (IsIconic(hwnd)) flags |= 2u;
+    if (pid == GetCurrentProcessId()) flags |= 4u;
 
     char head[96];
     int head_len = snprintf(
@@ -246,6 +291,14 @@ static BOOL CALLBACK bs_enum_window(HWND hwnd, LPARAM param) {
     if (head_len <= 0) return TRUE;
     bs_buffer_append_n(&scan->out, head, (size_t)head_len);
     bs_buffer_append_utf16(&scan->out, title);
+    bs_buffer_append(&scan->out, "\t");
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process) {
+        wchar_t exe[MAX_PATH];
+        DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(process, 0, exe, &n)) bs_buffer_append_utf16(&scan->out, exe);
+        CloseHandle(process);
+    }
     bs_buffer_append(&scan->out, "\n");
     scan->count++;
     return scan->out.failed ? FALSE : TRUE;
@@ -281,23 +334,98 @@ int32_t blood_shell_win32_explorer_running(void) {
     return found;
 }
 
+static IAudioEndpointVolume *bs_endpoint_volume(void) {
+    IMMDeviceEnumerator *list = NULL;
+    IMMDevice *device = NULL;
+    IAudioEndpointVolume *volume = NULL;
+    if (FAILED(CoCreateInstance(&BS_CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER,
+            &BS_IID_IMMDeviceEnumerator, (void **)&list)) || !list) return NULL;
+    if (SUCCEEDED(list->lpVtbl->GetDefaultAudioEndpoint(list, eRender, eMultimedia, &device)) && device) {
+        device->lpVtbl->Activate(device, &BS_IID_IAudioEndpointVolume, CLSCTX_ALL, NULL, (void **)&volume);
+        device->lpVtbl->Release(device);
+    }
+    list->lpVtbl->Release(list);
+    return volume;
+}
+
+/* wininet tidak ada di daftar libs manifest, jadi dimuat saat jalan. */
+static bool bs_online(void) {
+    typedef BOOL (WINAPI *StateFn)(LPDWORD, DWORD);
+    static StateFn state = NULL;
+    if (!state) {
+        HMODULE module = LoadLibraryW(L"wininet.dll");
+        if (module) state = (StateFn)(void *)GetProcAddress(module, "InternetGetConnectedState");
+    }
+    DWORD flags = 0;
+    return state && state(&flags, 0);
+}
+
+static bool bs_apps_use_light(void) {
+    DWORD value = 0, bytes = sizeof(value);
+    LONG rc = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &value, &bytes);
+    return rc == ERROR_SUCCESS && value != 0;
+}
+
+/* Aplikasi layar penuh (video, game): taskbar harus menyingkir seperti di Windows. */
+static bool bs_foreground_fullscreen(void) {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) return false;
+    wchar_t cls[64] = {0};
+    GetClassNameW(fg, cls, 64);
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) return false;
+    if ((GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof(mi);
+    RECT r;
+    if (!GetWindowRect(fg, &r) || !GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY), &mi)) return false;
+    return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top
+        && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+}
+
 int32_t blood_shell_win32_status_snapshot(uint64_t *out_token, uint64_t *out_len) {
     SYSTEMTIME now;
     GetLocalTime(&now);
+    TIME_ZONE_INFORMATION zone;
+    DWORD zone_state = GetTimeZoneInformation(&zone);
+    long bias = zone.Bias + (zone_state == TIME_ZONE_ID_DAYLIGHT ? zone.DaylightBias : zone.StandardBias);
     SYSTEM_POWER_STATUS power;
     bool have_power = GetSystemPowerStatus(&power) != 0;
-    int battery = have_power && power.BatteryLifePercent != 255 ? power.BatteryLifePercent : -1;
-    int ac = have_power ? (power.ACLineStatus == 1 ? 1 : 0) : -1;
+    int battery = have_power && power.BatteryLifePercent != 255 && !(power.BatteryFlag & 128)
+        ? power.BatteryLifePercent : -1;
+    int ac = have_power ? (power.ACLineStatus == 1 ? 1 : 0) : 0;
     RECT work = {0};
+    POINT cursor = {0};
+    GetCursorPos(&cursor);
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int volume = -1, muted = 0;
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IAudioEndpointVolume *endpoint = bs_endpoint_volume();
+    if (endpoint) {
+        float level = 0.0f;
+        BOOL mute = FALSE;
+        if (SUCCEEDED(endpoint->lpVtbl->GetMasterVolumeLevelScalar(endpoint, &level)))
+            volume = (int)(level * 100.0f + 0.5f);
+        if (SUCCEEDED(endpoint->lpVtbl->GetMute(endpoint, &mute))) muted = mute ? 1 : 0;
+        endpoint->lpVtbl->Release(endpoint);
+    }
+    if (init == S_OK || init == S_FALSE) CoUninitialize();
+    int online = bs_online() ? 1 : 0;
     char text[512];
     int len = snprintf(
         text, sizeof(text),
-        "time=%02u.%02u\ndate=%04u-%02u-%02u\nbattery=%d\nac=%d\nscreen=%d,%d\nwork=%ld,%ld,%ld,%ld\nexplorer=%d\n",
+        "time=%02u.%02u\ndate=%04u-%02u-%02u\nbattery=%d\nac=%d\nexplorer=%d\ncursor=%ld,%ld\n"
+        "screen=%d,%d\nwork=%ld,%ld,%ld,%ld\ndpi=%u\nvolume=%d\nmuted=%d\nonline=%d\nlight=%d\nbias=%ld\nfullscreen=%d\n",
         now.wHour, now.wMinute, now.wYear, now.wMonth, now.wDay,
-        battery, ac, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+        battery, ac, blood_shell_win32_explorer_running(), cursor.x, cursor.y,
+        GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         work.left, work.top, work.right, work.bottom,
-        blood_shell_win32_explorer_running());
+        GetDpiForSystem(), volume, muted, online, bs_apps_use_light() ? 1 : 0, bias,
+        bs_foreground_fullscreen() ? 1 : 0);
     if (len <= 0) return -3;
     if ((size_t)len >= sizeof(text)) len = (int)sizeof(text) - 1;
     return bs_publish_result(text, (size_t)len, out_token, out_len);
@@ -339,7 +467,7 @@ int32_t blood_shell_win32_launch_update(void) {
     if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) return -4;
     if (_snwprintf(
             args, sizeof(args) / sizeof(args[0]),
-            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.5.0\"",
+            L"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%s\" -Mode Update -InstallDir \"%s\" -CurrentVersion \"0.6.0\"",
             script, exe_path) < 0) return -3;
     HINSTANCE result = ShellExecuteW(NULL, L"open", L"powershell.exe", args, exe_path, SW_HIDE);
     return (INT_PTR)result > 32 ? 0 : -3;
@@ -445,117 +573,6 @@ int32_t blood_shell_win32_shell_registry(
 }
 
 
-static uint32_t bs_crc32(const uint8_t *data, size_t len) {
-    uint32_t crc = 0xffffffffu;
-    for (size_t i = 0; i < len; i++) {
-        crc ^= data[i];
-        for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xedb88320u & (uint32_t)-(int32_t)(crc & 1u));
-    }
-    return crc ^ 0xffffffffu;
-}
-static void bs_put_u32(FILE *f, uint32_t v) {
-    uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-    fwrite(b, 1, 4, f);
-}
-static void bs_png_chunk(FILE *f, const char *type, const uint8_t *data, size_t len) {
-    bs_put_u32(f, (uint32_t)len);
-    fwrite(type, 1, 4, f);
-    if (len) fwrite(data, 1, len, f);
-    uint8_t *crc_data = (uint8_t *)malloc(len + 4);
-    if (!crc_data) return;
-    memcpy(crc_data, type, 4);
-    if (len) memcpy(crc_data + 4, data, len);
-    bs_put_u32(f, bs_crc32(crc_data, len + 4));
-    free(crc_data);
-}
-static bool bs_write_icon_png(HICON icon, const wchar_t *out_path) {
-    const int size = 48;
-    HDC screen = GetDC(NULL);
-    HDC dc = CreateCompatibleDC(screen);
-    BITMAPINFO info = {0};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = size;
-    info.bmiHeader.biHeight = -size;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bitmap || !bits) { DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
-    HGDIOBJ old = SelectObject(dc, bitmap);
-    memset(bits, 0, (size_t)size * size * 4);
-    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
-    size_t raw_len = (size_t)size * (1 + size * 4);
-    uint8_t *raw = (uint8_t *)malloc(raw_len);
-    if (!raw) { SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
-    uint8_t *src = (uint8_t *)bits;
-    for (int y = 0; y < size; y++) {
-        uint8_t *row = raw + (size_t)y * (1 + size * 4);
-        row[0] = 0;
-        for (int x = 0; x < size; x++) {
-            uint8_t *px = src + ((size_t)y * size + x) * 4;
-            uint8_t *out = row + 1 + x * 4;
-            out[0] = px[2]; out[1] = px[1]; out[2] = px[0];
-            out[3] = px[3] ? px[3] : ((px[0] || px[1] || px[2]) ? 255 : 0);
-        }
-    }
-    FILE *f = _wfopen(out_path, L"wb");
-    if (!f) { free(raw); SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen); return false; }
-    static const uint8_t sig[8] = {137,80,78,71,13,10,26,10};
-    fwrite(sig, 1, 8, f);
-    uint8_t ihdr[13] = {0,0,0,48,0,0,0,48,8,6,0,0,0};
-    bs_png_chunk(f, "IHDR", ihdr, sizeof(ihdr));
-    size_t zcap = raw_len + 64;
-    uint8_t *z = (uint8_t *)malloc(zcap);
-    size_t zlen = 0;
-    if (z) {
-        z[zlen++] = 0x78; z[zlen++] = 0x01;
-        size_t offset = 0;
-        while (offset < raw_len) {
-            size_t block = raw_len - offset > 65535 ? 65535 : raw_len - offset;
-            z[zlen++] = offset + block >= raw_len ? 1 : 0;
-            z[zlen++] = (uint8_t)block; z[zlen++] = (uint8_t)(block >> 8);
-            uint16_t nblock = (uint16_t)~(uint16_t)block;
-            z[zlen++] = (uint8_t)nblock; z[zlen++] = (uint8_t)(nblock >> 8);
-            memcpy(z + zlen, raw + offset, block); zlen += block; offset += block;
-        }
-        uint32_t a = 1, b = 0;
-        for (size_t i = 0; i < raw_len; i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; }
-        uint32_t adler = (b << 16) | a;
-        z[zlen++] = (uint8_t)(adler >> 24); z[zlen++] = (uint8_t)(adler >> 16);
-        z[zlen++] = (uint8_t)(adler >> 8); z[zlen++] = (uint8_t)adler;
-        bs_png_chunk(f, "IDAT", z, zlen);
-        free(z);
-    }
-    bs_png_chunk(f, "IEND", NULL, 0);
-    fclose(f);
-    free(raw);
-    SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen);
-    return true;
-}
-static bool bs_extract_icon_png(const wchar_t *source, wchar_t *out, size_t out_chars) {
-    wchar_t local[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    if (!n || n >= MAX_PATH) return false;
-    wchar_t dir[MAX_PATH];
-    _snwprintf(dir, MAX_PATH, L"%s\\BloodShell\\icons", local);
-    CreateDirectoryW(local, NULL);
-    wchar_t parent[MAX_PATH];
-    _snwprintf(parent, MAX_PATH, L"%s\\BloodShell", local);
-    CreateDirectoryW(parent, NULL);
-    CreateDirectoryW(dir, NULL);
-    uint32_t hash = 2166136261u;
-    for (const wchar_t *p = source; *p; p++) { hash ^= (uint32_t)*p; hash *= 16777619u; }
-    _snwprintf(out, out_chars, L"%s\\%08x.png", dir, hash);
-    if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return true;
-    SHFILEINFOW info = {0};
-    DWORD_PTR ok = SHGetFileInfoW(source, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON);
-    if (!ok || !info.hIcon) return false;
-    bool written = bs_write_icon_png(info.hIcon, out);
-    DestroyIcon(info.hIcon);
-    return written;
-}
-
 int32_t blood_shell_win32_resolve_icon(
     const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
 ) {
@@ -580,8 +597,11 @@ int32_t blood_shell_win32_resolve_icon(
                     int index = 0;
                     if (SUCCEEDED(link->lpVtbl->GetIconLocation(link, icon,
                             (int)(sizeof(icon) / sizeof(icon[0])), &index)) && icon[0]) {
-                        ExpandEnvironmentStringsW(icon, answer,
-                            (DWORD)(sizeof(answer) / sizeof(answer[0])));
+                        wchar_t expanded[MAX_PATH * 2] = {0};
+                        ExpandEnvironmentStringsW(icon, expanded,
+                            (DWORD)(sizeof(expanded) / sizeof(expanded[0])));
+                        _snwprintf(answer, sizeof(answer) / sizeof(answer[0]) - 1, L"%s,%d", expanded, index);
+                        answer[sizeof(answer) / sizeof(answer[0]) - 1] = 0;
                     } else {
                         wchar_t target[MAX_PATH * 2] = {0};
                         WIN32_FIND_DATAW found = {0};
@@ -607,19 +627,55 @@ int32_t blood_shell_win32_resolve_icon(
 }
 
 
-int32_t blood_shell_win32_icon_rgba(
-    const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap
-) {
-    if (!out || out_cap < 48u * 48u * 4u) return -2;
-    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
-    if (!wide) return -2;
-    SHFILEINFOW info = {0};
-    DWORD_PTR ok = SHGetFileInfoW(wide, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON);
-    free(wide);
-    if (!ok || !info.hIcon) return -3;
-    const int size = 48;
-    HDC screen = GetDC(NULL);
-    HDC dc = CreateCompatibleDC(screen);
+static bool bs_bitmap_to_rgba(HBITMAP bitmap, int size, uint8_t *out) {
+    BITMAPINFO bmi = {0};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    uint8_t *bgra = (uint8_t *)calloc((size_t)size * size, 4);
+    if (!bgra) return false;
+    HDC dc = GetDC(NULL);
+    int lines = GetDIBits(dc, bitmap, 0, (UINT)size, bgra, &bmi, DIB_RGB_COLORS);
+    ReleaseDC(NULL, dc);
+    if (lines != size) { free(bgra); return false; }
+    bool has_alpha = false;
+    for (int i = 0; i < size * size; i++) if (bgra[i * 4 + 3]) { has_alpha = true; break; }
+    for (int i = 0; i < size * size; i++) {
+        uint8_t *src = bgra + i * 4, *dst = out + i * 4;
+        unsigned a = has_alpha ? src[3] : 255u;
+        /* IShellItemImageFactory memberi alpha premultiplied; ui minta straight alpha. */
+        for (int c = 0; c < 3; c++) {
+            unsigned v = src[2 - c];
+            if (has_alpha && a && a < 255u) { v = v * 255u / a; if (v > 255u) v = 255u; }
+            dst[c] = (uint8_t)v;
+        }
+        dst[3] = (uint8_t)a;
+    }
+    free(bgra);
+    return true;
+}
+
+static bool bs_icon_from_factory(const wchar_t *path, int size, uint8_t *out) {
+    IShellItemImageFactory *factory = NULL;
+    if (FAILED(SHCreateItemFromParsingName(path, NULL, &BS_IID_IShellItemImageFactory, (void **)&factory)) || !factory)
+        return false;
+    HBITMAP bitmap = NULL;
+    SIZE want = { size, size };
+    bool ok = false;
+    if (SUCCEEDED(factory->lpVtbl->GetImage(factory, want, SIIGBF_ICONONLY | SIIGBF_RESIZETOFIT, &bitmap)) && bitmap) {
+        BITMAP info = {0};
+        if (GetObjectW(bitmap, sizeof(info), &info) && info.bmWidth == size && abs(info.bmHeight) == size)
+            ok = bs_bitmap_to_rgba(bitmap, size, out);
+        DeleteObject(bitmap);
+    }
+    factory->lpVtbl->Release(factory);
+    return ok;
+}
+
+static bool bs_icon_from_handle(HICON icon, int size, uint8_t *out) {
     BITMAPINFO bmi = {0};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = size;
@@ -628,23 +684,248 @@ int32_t blood_shell_win32_icon_rgba(
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void *bits = NULL;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
     HBITMAP bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bitmap || !bits) {
-        DestroyIcon(info.hIcon); DeleteDC(dc); ReleaseDC(NULL, screen); return -3;
+    bool ok = false;
+    if (bitmap && bits) {
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        memset(bits, 0, (size_t)size * size * 4);
+        DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+        GdiFlush();
+        uint8_t *src = (uint8_t *)bits;
+        for (int i = 0; i < size * size; i++) {
+            uint8_t *px = src + i * 4, *dst = out + i * 4;
+            dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+            dst[3] = px[3] ? px[3] : ((px[0] || px[1] || px[2]) ? 255 : 0);
+        }
+        SelectObject(dc, old);
+        ok = true;
     }
-    HGDIOBJ old = SelectObject(dc, bitmap);
-    memset(bits, 0, (size_t)size * size * 4);
-    DrawIconEx(dc, 0, 0, info.hIcon, size, size, 0, NULL, DI_NORMAL);
-    uint8_t *src = (uint8_t *)bits;
-    for (int i = 0; i < size * size; i++) {
-        uint8_t *px = src + i * 4;
-        uint8_t *dst = out + i * 4;
-        dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
-        dst[3] = px[3] ? px[3] : ((px[0] || px[1] || px[2]) ? 255 : 0);
+    if (bitmap) DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+    return ok;
+}
+
+int32_t blood_shell_win32_icon_rgba(
+    const uint8_t *path, uint64_t path_len, uint32_t size, uint8_t *out, uint64_t out_cap
+) {
+    if (!out || size < 16 || size > 256 || out_cap < (uint64_t)size * size * 4u) return -2;
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
+    if (!wide) return -2;
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool ok = false;
+    wchar_t *comma = wcsrchr(wide, L',');
+    /* ",N" hanya indeks ikon bila SEMUA sisanya angka; "laporan,2024.pdf" tetap jalur. */
+    bool indexed = false;
+    if (comma && comma[1]) {
+        const wchar_t *digit = comma + 1 + (comma[1] == L'-' ? 1 : 0);
+        indexed = *digit != 0;
+        for (; *digit; digit++) if (*digit < L'0' || *digit > L'9') indexed = false;
     }
-    SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(NULL, screen);
-    DestroyIcon(info.hIcon);
+    if (indexed) {
+        HICON icon = NULL;
+        *comma = 0;
+        PrivateExtractIconsW(wide, _wtoi(comma + 1), (int)size, (int)size, &icon, NULL, 1, 0);
+        if (icon) { ok = bs_icon_from_handle(icon, (int)size, out); DestroyIcon(icon); }
+    } else {
+        ok = bs_icon_from_factory(wide, (int)size, out);
+        if (!ok) {
+            SHFILEINFOW info = {0};
+            if (SHGetFileInfoW(wide, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) && info.hIcon) {
+                ok = bs_icon_from_handle(info.hIcon, (int)size, out);
+                DestroyIcon(info.hIcon);
+            }
+        }
+    }
+    if (init == S_OK || init == S_FALSE) CoUninitialize();
+    free(wide);
+    return ok ? 0 : -3;
+}
+
+int32_t blood_shell_win32_wallpaper_path(uint64_t *out_token, uint64_t *out_len) {
+    wchar_t path[MAX_PATH] = {0};
+    if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0)) path[0] = 0;
+    BsBuffer out = {0};
+    bs_buffer_append_utf16(&out, path);
+    int32_t rc = out.failed ? -3 : bs_publish_result(out.data ? out.data : "", out.len, out_token, out_len);
+    free(out.data);
+    return rc;
+}
+
+int32_t blood_shell_win32_link_target(
+    const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
+) {
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(path, path_len);
+    if (!wide) return -2;
+    wchar_t target[MAX_PATH * 2] = {0};
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IShellLinkW *link = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IShellLinkW, (void **)&link)) && link) {
+        IPersistFile *file = NULL;
+        if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPersistFile, (void **)&file)) && file) {
+            if (SUCCEEDED(file->lpVtbl->Load(file, wide, STGM_READ))) {
+                WIN32_FIND_DATAW found = {0};
+                if (FAILED(link->lpVtbl->GetPath(link, target, MAX_PATH * 2, &found, 0))) target[0] = 0;
+            }
+            file->lpVtbl->Release(file);
+        }
+        link->lpVtbl->Release(link);
+    }
+    if (init == S_OK || init == S_FALSE) CoUninitialize();
+    free(wide);
+    BsBuffer out = {0};
+    bs_buffer_append_utf16(&out, target);
+    int32_t rc = out.failed ? -3 : bs_publish_result(out.data ? out.data : "", out.len, out_token, out_len);
+    free(out.data);
+    return rc;
+}
+
+/* ---- Ikon .ico di samping exe (folder icons\) --------------------------- */
+
+static HICON bs_load_ico(const wchar_t *name, int size) {
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return NULL;
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return NULL;
+    *slash = 0;
+    wchar_t full[MAX_PATH];
+    if (_snwprintf(full, MAX_PATH, L"%s\\icons\\%s", path, name) < 0) return NULL;
+    full[MAX_PATH - 1] = 0;
+    return (HICON)LoadImageW(NULL, full, IMAGE_ICON, size, size, LR_LOADFROMFILE);
+}
+
+static void bs_set_window_icon(HWND hwnd, const wchar_t *name) {
+    if (GetPropW(hwnd, L"BloodShellIcon")) return;
+    HICON small_icon = bs_load_ico(name, GetSystemMetrics(SM_CXSMICON));
+    HICON big_icon = bs_load_ico(name, GetSystemMetrics(SM_CXICON));
+    if (small_icon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small_icon);
+    if (big_icon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big_icon);
+    if (small_icon || big_icon) SetPropW(hwnd, L"BloodShellIcon", (HANDLE)1);
+}
+
+/* ---- Peran window: desktop, taskbar, flyout ---------------------------- */
+
+static LRESULT CALLBACK bs_role_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    WNDPROC previous = (WNDPROC)GetPropW(hwnd, L"BloodShellProc");
+    UINT role = (UINT)(uintptr_t)GetPropW(hwnd, L"BloodShellRole");
+    if (role == BS_ROLE_DESKTOP && message == WM_WINDOWPOSCHANGING) {
+        WINDOWPOS *pos = (WINDOWPOS *)lparam;
+        if (blood_shell_win32_explorer_running() != 1) {
+            pos->hwndInsertAfter = HWND_BOTTOM;
+            pos->flags &= ~SWP_NOZORDER;
+        } else if (GetPropW(hwnd, L"BloodShellPlaced")) {
+            /* Pratinjau di atas Explorer: klik desktop tidak boleh menutupi aplikasi. */
+            pos->flags |= SWP_NOZORDER;
+        }
+    }
+    /* Acrylic DWM menjadi warna solid saat window dianggap tidak aktif. */
+    if (role != BS_ROLE_DESKTOP && message == WM_NCACTIVATE) wparam = TRUE;
+    if (message == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)previous);
+        RemovePropW(hwnd, L"BloodShellProc");
+        RemovePropW(hwnd, L"BloodShellRole");
+        RemovePropW(hwnd, L"BloodShellPlaced");
+    }
+    return previous ? CallWindowProcW(previous, hwnd, message, wparam, lparam)
+                    : DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+typedef struct BsFind { const wchar_t *title; HWND hwnd; } BsFind;
+
+static BOOL CALLBACK bs_find_thread_window(HWND hwnd, LPARAM param) {
+    BsFind *find = (BsFind *)param;
+    wchar_t title[128] = {0};
+    GetWindowTextW(hwnd, title, 128);
+    if (wcscmp(title, find->title) == 0) { find->hwnd = hwnd; return FALSE; }
+    return TRUE;
+}
+
+static HWND bs_own_window(const wchar_t *title) {
+    BsFind find = { title, NULL };
+    EnumThreadWindows(GetCurrentThreadId(), bs_find_thread_window, (LPARAM)&find);
+    return find.hwnd;
+}
+
+static void bs_reserve_work_area(HWND hwnd) {
+    if (g_work_changed || blood_shell_win32_explorer_running() == 1) return;
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &g_saved_work, 0);
+    RECT work = mi.rcMonitor;
+    work.bottom -= MulDiv(BS_TASKBAR_DIP, (int)GetDpiForWindow(hwnd), 96);
+    g_work_changed = SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE) != 0;
+}
+
+int32_t blood_shell_win32_window_role(const uint8_t *title, uint64_t title_len, uint32_t role) {
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(title, title_len);
+    if (!wide) return -2;
+    HWND hwnd = bs_own_window(wide);
+    free(wide);
+    if (!hwnd) return -3;
+    if (!GetPropW(hwnd, L"BloodShellProc")) {
+        SetPropW(hwnd, L"BloodShellRole", (HANDLE)(uintptr_t)role);
+        LONG_PTR previous = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        SetPropW(hwnd, L"BloodShellProc", (HANDLE)previous);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)bs_role_proc);
+    }
+    if (role == BS_ROLE_EXPLORER) {
+        bs_set_window_icon(hwnd, L"Explorer.ico");
+        return 0;
+    }
+    int corner = role == BS_ROLE_FLYOUT ? 2 /* ROUND */ : 1 /* DONOTROUND */;
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    if (role == BS_ROLE_DESKTOP) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN));
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW) & ~(LONG_PTR)WS_EX_APPWINDOW);
+        COLORREF none = 0xFFFFFFFE;
+        DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &none, sizeof(none));
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            SetWindowPos(hwnd, blood_shell_win32_explorer_running() == 1 ? HWND_TOP : HWND_BOTTOM,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        }
+        SetPropW(hwnd, L"BloodShellPlaced", (HANDLE)(uintptr_t)1);
+    } else if (role == BS_ROLE_TASKBAR) {
+        bs_reserve_work_area(hwnd);
+    }
     return 0;
+}
+
+int32_t blood_shell_win32_focus_window(const uint8_t *title, uint64_t title_len) {
+    wchar_t *wide = bs_utf8_bs_utf8_to_wide(title, title_len);
+    if (!wide) return -2;
+    HWND hwnd = bs_own_window(wide);
+    free(wide);
+    if (!hwnd) return -3;
+    return SetForegroundWindow(hwnd) ? 0 : -3;
+}
+
+static LRESULT CALLBACK bs_key_hook(int code, WPARAM wparam, LPARAM lparam) {
+    if (code == HC_ACTION) {
+        const KBDLLHOOKSTRUCT *key = (const KBDLLHOOKSTRUCT *)lparam;
+        bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
+        bool is_win = key->vkCode == VK_LWIN || key->vkCode == VK_RWIN;
+        if (is_win && down) {
+            if (!g_win_down) { g_win_down = true; g_win_used = false; }
+        } else if (is_win) {
+            if (g_win_down && !g_win_used) bs_push_event(BS_EVENT_WIN_KEY);
+            g_win_down = false;
+        } else if (down && g_win_down) {
+            g_win_used = true;
+            if (key->vkCode == 'E') { bs_push_event(BS_EVENT_WIN_E); return 1; }
+            if (key->vkCode == 'D') { bs_push_event(BS_EVENT_WIN_D); return 1; }
+        }
+    }
+    return CallNextHookEx(g_key_hook, code, wparam, lparam);
 }
 
 static LRESULT CALLBACK bs_bridge_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -704,11 +985,17 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
     tray.uID = BS_TRAY_ID;
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = BS_TRAY_MESSAGE;
-    tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    HICON tray_icon = bs_load_ico(L"Explorer.ico", GetSystemMetrics(SM_CXSMICON));
+    tray.hIcon = tray_icon ? tray_icon : LoadIconW(NULL, IDI_APPLICATION);
     wcsncpy(tray.szTip, L"Blood Shell", sizeof(tray.szTip) / sizeof(tray.szTip[0]) - 1);
     Shell_NotifyIconW(NIM_ADD, &tray);
     tray.uVersion = NOTIFYICON_VERSION_4;
     Shell_NotifyIconW(NIM_SETVERSION, &tray);
+
+    /* Tombol Windows hanya diambil alih saat Blood Shell benar-benar menjadi shell. */
+    if (blood_shell_win32_explorer_running() != 1) {
+        g_key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, bs_key_hook, instance, 0);
+    }
 
     InterlockedExchange(&g_bridge_running, 1);
     if (g_ready) SetEvent(g_ready);
@@ -719,7 +1006,9 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
         DispatchMessageW(&message);
     }
 
+    if (g_key_hook) { UnhookWindowsHookEx(g_key_hook); g_key_hook = NULL; }
     Shell_NotifyIconW(NIM_DELETE, &tray);
+    if (tray_icon) DestroyIcon(tray_icon);
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_LAUNCHER);
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_FILES);
     UnregisterHotKey(g_bridge_window, BS_HOTKEY_QUIT);
@@ -730,6 +1019,8 @@ static DWORD WINAPI bs_bridge_thread(void *unused) {
 }
 
 int32_t blood_shell_win32_start(void) {
+    /* Tanpa ini status pertama melaporkan ukuran layar tervirtualisasi (salah di 125%/150%). */
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (InterlockedCompareExchange(&g_bridge_running, 0, 0) == 1) return 0;
     if (g_thread) {
         WaitForSingleObject(g_thread, 0);
@@ -752,6 +1043,10 @@ int32_t blood_shell_win32_start(void) {
 }
 
 int32_t blood_shell_win32_stop(void) {
+    if (g_work_changed) {
+        SystemParametersInfoW(SPI_SETWORKAREA, 0, &g_saved_work, SPIF_SENDCHANGE);
+        g_work_changed = false;
+    }
     if (g_bridge_window) PostMessageW(g_bridge_window, WM_CLOSE, 0, 0);
     if (g_thread) {
         WaitForSingleObject(g_thread, 3000);
@@ -761,18 +1056,198 @@ int32_t blood_shell_win32_stop(void) {
     return 0;
 }
 
-int blood_shell_win32_action(uint32_t code,const uint8_t*path,uint64_t plen,const uint8_t*dest,uint64_t dlen){
- wchar_t *p=bs_utf8_bs_utf8_to_wide(path,plen),*d=bs_utf8_bs_utf8_to_wide(dest,dlen); int rc=-1; if(!p||!d){free(p);free(d);return -1;}
- if(code==1){ if(OpenClipboard(NULL)){EmptyClipboard(); size_t n=(wcslen(p)+1)*sizeof(wchar_t); HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,n); if(h){void*m=GlobalLock(h);memcpy(m,p,n);GlobalUnlock(h);rc=SetClipboardData(CF_UNICODETEXT,h)?0:-1;} CloseClipboard();} }
- else if(code==2){ wchar_t from[MAX_PATH+2]={0}; wcsncpy(from,p,MAX_PATH); SHFILEOPSTRUCTW op={0};op.wFunc=FO_DELETE;op.pFrom=from;op.fFlags=FOF_ALLOWUNDO|FOF_NOCONFIRMATION;rc=SHFileOperationW(&op)==0?0:-1; }
- else if(code==3){ SHELLEXECUTEINFOW ei={0};ei.cbSize=sizeof(ei);ei.lpVerb=L"properties";ei.lpFile=p;ei.nShow=SW_SHOW;ei.fMask=SEE_MASK_INVOKEIDLIST;rc=ShellExecuteExW(&ei)?0:-1; }
- else if(code==4){ wchar_t full[MAX_PATH];_snwprintf(full,MAX_PATH,L"%s\\Folder Baru",p);rc=CreateDirectoryW(full,NULL)?0:-1; }
- else if(code==5||code==6){ wchar_t from[MAX_PATH+2]={0},to[MAX_PATH+2]={0};wcsncpy(from,p,MAX_PATH);wcsncpy(to,d,MAX_PATH);SHFILEOPSTRUCTW op={0};op.wFunc=code==5?FO_COPY:FO_MOVE;op.pFrom=from;op.pTo=to;op.fFlags=FOF_NOCONFIRMATION|FOF_RENAMEONCOLLISION;rc=SHFileOperationW(&op)==0?0:-1; }
- else if(code==7){ rc=MoveFileW(p,d)?0:-1; }
- else if(code==8){ rc=LockWorkStation()?0:-1; }
- else if(code==9){ rc=SetSuspendState(FALSE,FALSE,FALSE)?0:-1; }
- else if(code>=10&&code<=12){ HANDLE tok;TOKEN_PRIVILEGES tp;if(OpenProcessToken(GetCurrentProcess(),TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY,&tok)){LookupPrivilegeValueW(NULL,SE_SHUTDOWN_NAME,&tp.Privileges[0].Luid);tp.PrivilegeCount=1;tp.Privileges[0].Attributes=SE_PRIVILEGE_ENABLED;AdjustTokenPrivileges(tok,FALSE,&tp,0,NULL,NULL);CloseHandle(tok);} UINT f=code==10?EWX_REBOOT:code==11?EWX_SHUTDOWN:EWX_LOGOFF;rc=ExitWindowsEx(f|EWX_FORCEIFHUNG,SHTDN_REASON_MAJOR_OTHER)?0:-1; }
- else if(code>=13&&code<=16){ HWND h=(HWND)(uintptr_t)wcstoull(p,NULL,10); RECT wa;SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int w=wa.right-wa.left,hh=wa.bottom-wa.top; if(code==13)rc=SetWindowPos(h,NULL,wa.left,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==14)rc=SetWindowPos(h,NULL,wa.left+w/2,wa.top,w/2,hh,SWP_NOZORDER)?0:-1; else if(code==15)rc=ShowWindow(h,SW_MAXIMIZE)?0:-1; else rc=ShowWindow(h,SW_MINIMIZE)?0:-1; }
- else if(code==30){ HWND h=FindWindowW(NULL,L"Blood Shell"); if(h){ typedef struct{int state;int flags;DWORD color;int anim;} ACCENT; typedef struct{int attr;void*data;size_t size;} COMP; ACCENT a={4,2,0xCC202020,0}; COMP c={19,&a,sizeof(a)}; HMODULE u=GetModuleHandleW(L"user32.dll"); typedef BOOL(WINAPI*Fn)(HWND,COMP*); Fn fn=(Fn)GetProcAddress(u,"SetWindowCompositionAttribute"); if(fn)rc=fn(h,&c)?0:-1; } }
- free(p);free(d);return rc;
+/* ---- Aksi -------------------------------------------------------------- */
+
+static int bs_file_op(UINT func, const wchar_t *from, const wchar_t *to, FILEOP_FLAGS flags) {
+    /* SHFileOperation meminta daftar yang diakhiri dua NUL. */
+    size_t n = wcslen(from), m = to ? wcslen(to) : 0;
+    wchar_t *a = (wchar_t *)calloc(n + 2, sizeof(wchar_t));
+    wchar_t *b = (wchar_t *)calloc(m + 2, sizeof(wchar_t));
+    int rc = -1;
+    if (a && b) {
+        memcpy(a, from, n * sizeof(wchar_t));
+        if (to) memcpy(b, to, m * sizeof(wchar_t));
+        SHFILEOPSTRUCTW op = {0};
+        op.wFunc = func;
+        op.pFrom = a;
+        op.pTo = to ? b : NULL;
+        op.fFlags = flags;
+        rc = SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted ? 0 : -1;
+    }
+    free(a);
+    free(b);
+    return rc;
+}
+
+static HGLOBAL bs_global_copy(const void *data, size_t bytes) {
+    HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!handle) return NULL;
+    void *target = GlobalLock(handle);
+    if (!target) { GlobalFree(handle); return NULL; }
+    memcpy(target, data, bytes);
+    GlobalUnlock(handle);
+    return handle;
+}
+
+static int bs_clip_text(const wchar_t *text) {
+    if (!OpenClipboard(g_bridge_window)) return -1;
+    EmptyClipboard();
+    HGLOBAL h = bs_global_copy(text, (wcslen(text) + 1) * sizeof(wchar_t));
+    int rc = h && SetClipboardData(CF_UNICODETEXT, h) ? 0 : -1;
+    CloseClipboard();
+    return rc;
+}
+
+/* Clipboard CF_HDROP: salin/tempel nyambung dengan Explorer Windows. */
+static int bs_clip_file(const wchar_t *path, bool cut) {
+    size_t n = wcslen(path);
+    size_t bytes = sizeof(DROPFILES) + (n + 2) * sizeof(wchar_t);
+    DROPFILES *drop = (DROPFILES *)calloc(1, bytes);
+    if (!drop) return -1;
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    memcpy((uint8_t *)drop + sizeof(DROPFILES), path, n * sizeof(wchar_t));
+    int rc = -1;
+    if (OpenClipboard(g_bridge_window)) {
+        EmptyClipboard();
+        HGLOBAL files = bs_global_copy(drop, bytes);
+        DWORD effect = cut ? 2u : 5u;
+        HGLOBAL pref = bs_global_copy(&effect, sizeof(effect));
+        if (files && SetClipboardData(CF_HDROP, files)) rc = 0;
+        if (pref) SetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"), pref);
+        CloseClipboard();
+    }
+    free(drop);
+    return rc;
+}
+
+static int bs_paste_files(const wchar_t *folder) {
+    if (!OpenClipboard(g_bridge_window)) return -1;
+    HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
+    if (!drop) { CloseClipboard(); return -1; }
+    bool move = false;
+    HANDLE pref = GetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"));
+    if (pref) {
+        DWORD *effect = (DWORD *)GlobalLock(pref);
+        if (effect) { move = (*effect & 2u) != 0; GlobalUnlock(pref); }
+    }
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0);
+    wchar_t (*names)[MAX_PATH] = count ? calloc(count, sizeof(*names)) : NULL;
+    UINT got = 0;
+    for (UINT i = 0; names && i < count; i++)
+        if (DragQueryFileW(drop, i, names[got], MAX_PATH)) got++;
+    CloseClipboard();
+    int rc = got ? 0 : -1;
+    for (UINT i = 0; i < got; i++) {
+        if (bs_file_op(move ? FO_MOVE : FO_COPY, names[i], folder, FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION) != 0)
+            rc = -1;
+    }
+    free(names);
+    if (move && rc == 0 && OpenClipboard(g_bridge_window)) { EmptyClipboard(); CloseClipboard(); }
+    return rc;
+}
+
+static int bs_shutdown(UINT code) {
+    HANDLE token;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        TOKEN_PRIVILEGES tp = {0};
+        LookupPrivilegeValueW(NULL, L"SeShutdownPrivilege", &tp.Privileges[0].Luid);
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL);
+        CloseHandle(token);
+    }
+    UINT flags = code == 10 ? EWX_REBOOT : code == 11 ? EWX_SHUTDOWN : EWX_LOGOFF;
+    return ExitWindowsEx(flags | EWX_FORCEIFHUNG, SHTDN_REASON_MAJOR_OTHER) ? 0 : -1;
+}
+
+static HWND g_minimized[BS_MAX_WINDOWS];
+static size_t g_minimized_count = 0;
+
+static BOOL CALLBACK bs_minimize_one(HWND hwnd, LPARAM unused) {
+    (void)unused;
+    if (bs_is_app_window(hwnd) && !IsIconic(hwnd) && g_minimized_count < BS_MAX_WINDOWS) {
+        g_minimized[g_minimized_count++] = hwnd;
+        ShowWindowAsync(hwnd, SW_MINIMIZE);
+    }
+    return TRUE;
+}
+
+static int bs_toggle_desktop(void) {
+    size_t before = g_minimized_count;
+    g_minimized_count = 0;
+    EnumWindows(bs_minimize_one, 0);
+    if (g_minimized_count == 0) {
+        /* Semua sudah terminimize: kembalikan yang tadi kita sembunyikan. */
+        for (size_t i = before; i > 0; i--)
+            if (IsWindow(g_minimized[i - 1])) ShowWindowAsync(g_minimized[i - 1], SW_RESTORE);
+    }
+    return 0;
+}
+
+static int bs_volume(int percent, bool toggle_mute) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IAudioEndpointVolume *v = bs_endpoint_volume();
+    int rc = -1;
+    if (v) {
+        if (toggle_mute) {
+            BOOL mute = FALSE;
+            v->lpVtbl->GetMute(v, &mute);
+            rc = SUCCEEDED(v->lpVtbl->SetMute(v, !mute, NULL)) ? 0 : -1;
+        } else {
+            if (percent < 0) percent = 0;
+            if (percent > 100) percent = 100;
+            rc = SUCCEEDED(v->lpVtbl->SetMasterVolumeLevelScalar(v, (float)percent / 100.0f, NULL)) ? 0 : -1;
+        }
+        v->lpVtbl->Release(v);
+    }
+    if (init == S_OK || init == S_FALSE) CoUninitialize();
+    return rc;
+}
+
+int blood_shell_win32_action(uint32_t code, const uint8_t *path, uint64_t plen, const uint8_t *dest, uint64_t dlen) {
+    /* String kosong sah: kunci layar, tidur, dll. tidak punya argumen. */
+    wchar_t *p = bs_wide_or_empty(path, plen), *d = bs_wide_or_empty(dest, dlen);
+    int rc = -1;
+    if (!p || !d) { free(p); free(d); return -1; }
+    HWND target = (HWND)(uintptr_t)wcstoull(p, NULL, 10);
+    switch (code) {
+    case 1: rc = bs_clip_text(p); break;
+    case 2: if (p[0]) rc = bs_file_op(FO_DELETE, p, NULL, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING); break;
+    case 3: {
+        SHELLEXECUTEINFOW ei = {0};
+        ei.cbSize = sizeof(ei);
+        ei.lpVerb = L"properties";
+        ei.lpFile = p;
+        ei.nShow = SW_SHOW;
+        ei.fMask = SEE_MASK_INVOKEIDLIST;
+        rc = ShellExecuteExW(&ei) ? 0 : -1;
+        break;
+    }
+    case 7: if (p[0] && d[0]) rc = MoveFileW(p, d) ? 0 : -1; break;
+    case 8: rc = LockWorkStation() ? 0 : -1; break;
+    case 9: rc = SetSuspendState(FALSE, FALSE, FALSE) ? 0 : -1; break;
+    case 10: case 11: case 12: rc = bs_shutdown(code); break;
+    case 16: if (IsWindow(target)) rc = ShowWindowAsync(target, SW_MINIMIZE) ? 0 : -1; break;
+    case 17: rc = bs_toggle_desktop(); break;
+    case 19: rc = (INT_PTR)ShellExecuteW(NULL, L"runas", p, NULL, NULL, SW_SHOWNORMAL) > 32 ? 0 : -1; break;
+    case 20: if (p[0]) rc = bs_clip_file(p, wcscmp(d, L"cut") == 0); break;
+    case 21: if (d[0]) rc = bs_paste_files(d); break;
+    case 22: rc = bs_volume(_wtoi(p), false); break;
+    case 23: rc = bs_volume(0, true); break;
+    case 24: {
+        /* Terminal di folder p; jatuh ke cmd bila Windows Terminal tidak ada. */
+        wchar_t args[MAX_PATH + 8];
+        _snwprintf(args, MAX_PATH + 7, L"-d \"%s\"", p);
+        args[MAX_PATH + 7] = 0;
+        rc = (INT_PTR)ShellExecuteW(NULL, L"open", L"wt.exe", args, p, SW_SHOWNORMAL) > 32 ? 0 : -1;
+        if (rc != 0)
+            rc = (INT_PTR)ShellExecuteW(NULL, L"open", L"cmd.exe", NULL, p, SW_SHOWNORMAL) > 32 ? 0 : -1;
+        break;
+    }
+    default: break;
+    }
+    free(p);
+    free(d);
+    return rc;
 }

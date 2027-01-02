@@ -25,10 +25,16 @@ int32_t blood_shell_win32_activate_window(uint64_t hwnd);
 int32_t blood_shell_win32_close_window(uint64_t hwnd);
 int32_t blood_shell_win32_open_path(const uint8_t *path, uint64_t path_len);
 int32_t blood_shell_win32_resolve_icon(const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len);
-int32_t blood_shell_win32_icon_rgba(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap);
+int32_t blood_shell_win32_icon_rgba(const uint8_t *path, uint64_t path_len, uint32_t size, uint8_t *out, uint64_t out_cap);
+int32_t blood_shell_win32_wallpaper_path(uint64_t *out_token, uint64_t *out_len);
+int32_t blood_shell_win32_link_target(const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len);
+/* role: 1 = desktop, 2 = taskbar, 3 = flyout/menu. Panggil dari thread UI. */
+int32_t blood_shell_win32_window_role(const uint8_t *title, uint64_t title_len, uint32_t role);
+int32_t blood_shell_win32_focus_window(const uint8_t *title, uint64_t title_len);
 int32_t blood_shell_win32_launch_update(void);
 int32_t blood_shell_win32_start_explorer(void);
 int32_t blood_shell_win32_explorer_running(void);
+int blood_shell_win32_action(uint32_t code, const uint8_t *path, uint64_t path_len, const uint8_t *dest, uint64_t dest_len);
 
 /* action: 0 = read current shell, 1 = install path as user shell,
    2 = restore the backed-up shell (or explorer.exe). */

@@ -50,9 +50,28 @@ int32_t blood_shell_win32_resolve_icon(
 }
 
 int32_t blood_shell_win32_icon_rgba(
-    const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap
+    const uint8_t *path, uint64_t path_len, uint32_t size, uint8_t *out, uint64_t out_cap
 ) {
-    (void)path; (void)path_len; (void)out; (void)out_cap; return -1;
+    (void)path; (void)path_len; (void)size; (void)out; (void)out_cap; return -1;
+}
+
+int32_t blood_shell_win32_wallpaper_path(uint64_t *out_token, uint64_t *out_len) {
+    return unsupported_snapshot(out_token, out_len);
+}
+
+int32_t blood_shell_win32_link_target(
+    const uint8_t *path, uint64_t path_len, uint64_t *out_token, uint64_t *out_len
+) {
+    (void)path; (void)path_len;
+    return unsupported_snapshot(out_token, out_len);
+}
+
+int32_t blood_shell_win32_window_role(const uint8_t *title, uint64_t title_len, uint32_t role) {
+    (void)title; (void)title_len; (void)role; return -1;
+}
+
+int32_t blood_shell_win32_focus_window(const uint8_t *title, uint64_t title_len) {
+    (void)title; (void)title_len; return -1;
 }
 
 int32_t blood_shell_win32_launch_update(void) { return -1; }
@@ -72,4 +91,6 @@ int32_t blood_shell_win32_shell_registry(
     return unsupported_snapshot(out_token, out_len);
 }
 
-int blood_shell_win32_action(uint32_t c,const uint8_t*p,uint64_t pl,const uint8_t*d,uint64_t dl){(void)c;(void)p;(void)pl;(void)d;(void)dl;return -1;}
+int blood_shell_win32_action(uint32_t c, const uint8_t *p, uint64_t pl, const uint8_t *d, uint64_t dl) {
+    (void)c; (void)p; (void)pl; (void)d; (void)dl; return -1;
+}

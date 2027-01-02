@@ -1,0 +1,206 @@
+/// Ikon dan wallpaper. ImageId berlaku per window, jadi tiap window punya cache sendiri.
+namespace blood_shell
+
+priv fn win_index(win: Win) -> u64 {
+    match win { .Desktop => 0, .Taskbar => 1, .Flyout => 2, .Menu => 3, .Files => 4 }
+}
+
+priv fn image_of(s: State, win: Win, source: str) -> ui.ImageId {
+    let at = win_index(win)
+    if at >= s.gfx.len() { return ui.ImageId.none() }
+    s.gfx[at].get(source) ?? ui.ImageId.none()
+}
+
+priv fn draw_icon(mut v: ui.View<Msg>, s: State, win: Win, key: str, source: str, size: f32) {
+    let id = image_of(s, win, source)
+    if id.is_none() {
+        let fallback = if source == "@drive" { "@folder" } else { "@file" }
+        v.image(key, ui.Size { w: size, h: size }, image_of(s, win, fallback))
+    } else {
+        v.image(key, ui.Size { w: size, h: size }, id)
+    }
+}
+
+/// `.ico` di folder `icons\` di samping exe dipakai lebih dulu; raster 48 px di
+/// `icons.blood` jadi cadangan (mode pratinjau atau berkas .ico tidak ikut dikirim).
+priv fn builtin_pixels(source: str, exe_dir: str, size: u32) -> (Vec<u8>, u32) needs { win32.Win32Sys } {
+    let ico = if source == "@folder" { "Folder.ico" }
+        else if source == "@file" { "File.ico" }
+        else if source == "@recycle" { "RecycleBin.ico" }
+        else if source == "@explorer" { "Explorer.ico" }
+        else if source == "@search" { "Search.ico" }
+        else { "" }
+    if !ico.is_empty() && !exe_dir.is_empty() {
+        let pixels = win32.icon_rgba("${exe_dir}\\icons\\${ico},0", size)
+        if !pixels.is_empty() { return (pixels, size) }
+    }
+    let raster = if source == "@folder" || source == "@drive" { icons.folder_rgba() }
+        else if source == "@recycle" { icons.recyclebin_rgba() }
+        else if source == "@explorer" { icons.explorer_rgba() }
+        else if source == "@search" { icons.search_rgba() }
+        else if source == "@start" { icons.start_rgba() }
+        else if source == "@taskview" { icons.taskview_rgba() }
+        else { icons.file_rgba() }
+    (raster, 48)
+}
+
+priv fn want(mut list: Vec<str>, source: str) {
+    if source.is_empty() { return }
+    for have in list { if have == source { return } }
+    list.push(source.clone())
+}
+
+priv fn wanted_icons(s: State, win: Win) -> Vec<str> {
+    let out: Vec<str> = []
+    want(mut out, "@file")
+    want(mut out, "@folder")
+    match win {
+        .Desktop => {
+            want(mut out, "@recycle")
+            for entry in s.desk { want(mut out, entry.icon) }
+        }
+        .Taskbar => {
+            want(mut out, "@start")
+            want(mut out, "@taskview")
+            want(mut out, "@explorer")
+            for group in task_groups(s) {
+                if group.pinned_app != NONE { want(mut out, s.apps[group.pinned_app].icon) }
+                else { want(mut out, group.exe) }
+            }
+        }
+        .Flyout => {
+            want(mut out, "@explorer")
+            want(mut out, "@search")
+            match s.flyout {
+                .Start | .Closed => {
+                    if !s.query.value.is_empty() {
+                        for i in matching_apps(s, s.query.value, 6) { want(mut out, s.apps[i].icon) }
+                        for hit in s.hits { want(mut out, hit.icon) }
+                    } else if s.all_apps {
+                        for app in s.apps { want(mut out, app.icon) }
+                    } else {
+                        for i in pinned_tiles(s) { want(mut out, s.apps[i].icon) }
+                        for name in s.recent {
+                            if find_app(s.apps, name) is .Some(i) { want(mut out, s.apps[i].icon) }
+                        }
+                    }
+                }
+                .TaskView => { for w in s.windows { want(mut out, w.exe) } }
+                _ => {}
+            }
+        }
+        .Menu => {}
+        .Files => {
+            want(mut out, "@drive")
+            for place in places(s) { want(mut out, place_icon(place.path)) }
+            for tab in s.tabs { want(mut out, place_icon(tab.path)) }
+            for entry in s.entries { want(mut out, entry.icon) }
+        }
+    }
+    out
+}
+
+/// Center-crop supaya wallpaper mengisi layar tanpa gepeng (perilaku "Fill" Windows).
+priv fn cover(move picture: image.Image, w: f32, h: f32) -> image.Image {
+    let iw = picture.w.to_u64()
+    let ih = picture.h.to_u64()
+    if iw == 0 || ih == 0 || !(w > 0.0) || !(h > 0.0) { return picture }
+    let target = w / h
+    let cw = iw
+    let ch = ih
+    if iw.to_f32() / ih.to_f32() > target {
+        cw = (ih.to_f32() * target).to_u64()
+    } else {
+        ch = (iw.to_f32() / target).to_u64()
+    }
+    if cw == 0 || ch == 0 || cw > iw || ch > ih || (cw == iw && ch == ih) { return picture }
+    let x0 = (iw - cw) / 2
+    let y0 = (ih - ch) / 2
+    let out: Vec<u8> = []
+    let source = picture.pixels.view_of()
+    for row in 0..ch {
+        let at = ((y0 + row) * iw + x0) * 4
+        out.append_copy(source[at..at + cw * 4].to_vec())
+    }
+    image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: out }
+}
+
+priv fn solid_pixel(r: u8, g: u8, b: u8) -> image.Image {
+    image.Image { w: 1u32, h: 1u32, pixels: [r, g, b, 255u8].to_vec() }
+}
+
+/// Isi kedua aset bawaan tertukar: `wallpaper_light` berisi Bloom gelap dan
+/// `wallpaper_dark` berisi Bloom terang. Dipetakan di sini, asetnya tidak diubah.
+priv fn embedded_wallpaper(dark: bool) -> image.Image {
+    if dark {
+        image.decode(wallpaper_light.jpeg().view_of(), image.Caps {}) ?? solid_pixel(8, 32, 64)
+    } else {
+        image.decode(wallpaper_dark.jpeg().view_of(), image.Caps {}) ?? solid_pixel(198, 220, 244)
+    }
+}
+
+/// Wallpaper pilihan pengguna di Windows; kalau tidak terbaca, pakai yang tertanam.
+priv fn desktop_wallpaper(dark: bool) -> image.Image needs { std.sys.Fs, win32.Win32Sys } {
+    let path = win32.wallpaper_path()
+    if path.is_empty() { return embedded_wallpaper(dark) }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return embedded_wallpaper(dark)
+    }
+    image.decode(bytes.view_of(), image.Caps {}) ?? embedded_wallpaper(dark)
+}
+
+/// Unggah sebagian ikon yang belum ada. `true` berarti masih ada sisa.
+priv fn sync_images(mut s: State, mut runner: ui.app.Runner<Win, Msg>) -> bool needs {
+    std.sys.Fs, win32.Win32Sys, ui.WindowHost
+} {
+    while s.gfx.len() < 5 { s.gfx.push(Map.new<str, ui.ImageId>()) }
+    let more = false
+    for win in [Win.Desktop, Win.Taskbar, Win.Flyout, Win.Menu, Win.Files] {
+        let at = win_index(win)
+        if !runner.is_open(win) {
+            if s.gfx[at].len() > 0 { s.gfx[at] = Map.new<str, ui.ImageId>() }
+            if win == .Files { s.files_role = false }
+            continue
+        }
+        let missing: Vec<str> = []
+        for source in wanted_icons(s, win) {
+            if !s.gfx[at].contains(source) { missing.push(source.clone()) }
+        }
+        let paint_wall = win == .Desktop && s.wallpaper_for != .Some(s.dark)
+        if missing.is_empty() && !paint_wall { continue }
+        if missing.len() > 16 { more = true }
+        let (sw, sh_h) = screen(s)
+        let size: u32 = if win == .Desktop || win == .Flyout { 64 } else { 48 }
+        let ran = runner.with_window(win, { mut sh =>
+            let done: u64 = 0
+            for source in missing {
+                if done >= 16 { break }
+                done += 1
+                let px = size
+                let pixels: Vec<u8> = []
+                if source.starts_with("@") && !(source == "@drive" && std.os.target() is .Windows) {
+                    let (got, got_size) = builtin_pixels(source, s.exe_dir, size)
+                    pixels = got
+                    px = got_size
+                } else {
+                    let path = if source == "@drive" { "C:\\" } else { source.clone() }
+                    pixels = win32.icon_rgba(path, size)
+                }
+                let id = if pixels.len() == px.to_u64() * px.to_u64() * 4 {
+                    sh.upload_image(pixels.view_of(), px.to_u64(), px.to_u64())
+                } else {
+                    ui.ImageId.none()
+                }
+                s.gfx[at].insert(source.clone(), id)
+            }
+            if paint_wall {
+                let picture = cover(desktop_wallpaper(s.dark), sw, sh_h)
+                if !s.wallpaper.is_none() { sh.release_image(s.wallpaper) }
+                s.wallpaper = sh.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+                s.wallpaper_for = .Some(s.dark)
+            }
+        })
+        if ran { runner.invalidate(win) }
+    }
+    more
+}

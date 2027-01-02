@@ -1,6 +1,6 @@
 Package {
     name: "blood_shell"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "blood_shell.main"
     toolchain: "0.0.27"
     windows: Windows {
@@ -10,6 +10,7 @@ Package {
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "image", source: .Blood },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
     ]
     ffi: Ffi {

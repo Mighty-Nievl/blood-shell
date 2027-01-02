@@ -18,7 +18,11 @@ pub extern service Win32Sys {
         mut out_token: u64,
         mut out_len: u64,
     ) -> i32 = "blood_shell_win32_resolve_icon"
-    fn icon_rgba(path: [u8], mut out: [u8]) -> i32 = "blood_shell_win32_icon_rgba"
+    fn icon_rgba(path: [u8], size: u32, mut out: [u8]) -> i32 = "blood_shell_win32_icon_rgba"
+    fn wallpaper_path(mut out_token: u64, mut out_len: u64) -> i32 =
+        "blood_shell_win32_wallpaper_path"
+    fn window_role(title: [u8], role: u32) -> i32 = "blood_shell_win32_window_role"
+    fn focus_window(title: [u8]) -> i32 = "blood_shell_win32_focus_window"
     fn launch_update() -> i32 = "blood_shell_win32_launch_update"
     fn start_explorer() -> i32 = "blood_shell_win32_start_explorer"
     fn action(code: u32, path: [u8], dest: [u8]) -> i32 = "blood_shell_win32_action"
@@ -31,12 +35,20 @@ pub extern service Win32Sys {
     ) -> i32 = "blood_shell_win32_shell_registry"
 }
 
+/// Peran window untuk `set_role`.
+pub const ROLE_DESKTOP: u32 = 1
+pub const ROLE_TASKBAR: u32 = 2
+pub const ROLE_FLYOUT: u32 = 3
+pub const ROLE_EXPLORER: u32 = 4
+
 pub struct WindowInfo {
     handle: u64 = 0
     pid: u64 = 0
     title: str = ""
+    exe: str = ""
     active: bool = false
     minimized: bool = false
+    own: bool = false
 }
 
 pub struct Status {
@@ -46,6 +58,18 @@ pub struct Status {
     ac: bool = false
     explorer: bool = false
     supported: bool = false
+    cursor_x: f32 = 0.0
+    cursor_y: f32 = 0.0
+    screen_w: f32 = 0.0
+    screen_h: f32 = 0.0
+    dpi: f32 = 96.0
+    volume: i64 = -1
+    muted: bool = false
+    online: bool = false
+    light: bool = false
+    /// Menit, konvensi Windows: UTC = lokal + bias.
+    bias: i64 = 0
+    fullscreen: bool = false
 }
 
 priv fn copy_result(token: u64, len: u64) -> str needs { Win32Sys } {
@@ -92,8 +116,10 @@ pub fn parse_windows(text: str) -> Vec<WindowInfo> {
             handle,
             pid,
             title: parts[3].clone(),
+            exe: if parts.len() > 4 { parts[4].clone() } else { "" },
             active: flags % 2 == 1,
             minimized: (flags / 2) % 2 == 1,
+            own: (flags / 4) % 2 == 1,
         })
     }
     out
@@ -106,17 +132,43 @@ pub fn windows() -> Vec<WindowInfo> needs { Win32Sys } {
     parse_windows(copy_result(token, len))
 }
 
+priv fn number(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+
 pub fn parse_status(text: str) -> Status {
     let status = Status { supported: !text.is_empty() }
     for line in text.lines() {
         let parts = line.split("=")
         if parts.len() < 2 { continue }
-        if parts[0] == "time" { status.time = parts[1].clone() }
-        if parts[0] == "date" { status.date = parts[1].clone() }
-        if parts[0] == "battery" { status.battery = std.num.parse_i64(parts[1]) ?? -1 }
-        if parts[0] == "ac" { status.ac = parts[1] == "1" }
-        if parts[0] == "explorer" { status.explorer = parts[1] == "1" }
+        let key = parts[0]
+        let value = parts[1]
+        if key == "time" { status.time = value.clone() }
+        if key == "date" { status.date = value.clone() }
+        if key == "battery" { status.battery = std.num.parse_i64(value) ?? -1 }
+        if key == "ac" { status.ac = value == "1" }
+        if key == "explorer" { status.explorer = value == "1" }
+        if key == "dpi" { status.dpi = number(value).to_f32() }
+        if key == "volume" { status.volume = std.num.parse_i64(value) ?? -1 }
+        if key == "muted" { status.muted = value == "1" }
+        if key == "online" { status.online = value == "1" }
+        if key == "light" { status.light = value == "1" }
+        if key == "bias" { status.bias = number(value) }
+        if key == "fullscreen" { status.fullscreen = value == "1" }
+        if key == "cursor" || key == "screen" {
+            let xy = value.split(",")
+            if xy.len() >= 2 {
+                let x = number(xy[0]).to_f32()
+                let y = number(xy[1]).to_f32()
+                if key == "cursor" {
+                    status.cursor_x = x
+                    status.cursor_y = y
+                } else {
+                    status.screen_w = x
+                    status.screen_h = y
+                }
+            }
+        }
     }
+    if status.dpi < 48.0 { status.dpi = 96.0 }
     status
 }
 
@@ -147,13 +199,30 @@ pub fn resolve_icon(path: str) -> str needs { Win32Sys } {
     if resolved.is_empty() { path.clone() } else { resolved }
 }
 
-pub fn icon_rgba(path: str) -> Vec<u8> needs { Win32Sys } {
-    let raw = std.bytes.Bytes.zeroed(48 * 48 * 4)
-    let dst: [u8] = raw.slice_mut(0, 48 * 48 * 4)
-    if Win32Sys.icon_rgba(path, mut dst) != 0 { return [] }
+/// RGBA `size` x `size` dari ikon berkas, `.ico`, atau `dll,indeks`. Kosong bila gagal.
+pub fn icon_rgba(path: str, size: u32) -> Vec<u8> needs { Win32Sys } {
+    let bytes = size.to_u64() * size.to_u64() * 4
+    let raw = std.bytes.Bytes.zeroed(bytes)
+    let dst: [u8] = raw.slice_mut(0, bytes)
+    if Win32Sys.icon_rgba(path, size, mut dst) != 0 { return [] }
     let out: Vec<u8> = []
-    for i in 0..(48 * 48 * 4) { out.push(dst[i]) }
+    out.append_copy(raw.view_of().to_vec())
     out
+}
+
+pub fn wallpaper_path() -> str needs { Win32Sys } {
+    let token: u64 = 0
+    let len: u64 = 0
+    if Win32Sys.wallpaper_path(mut token, mut len) != 0 { return "" }
+    copy_result(token, len)
+}
+
+pub fn set_role(title: str, role: u32) -> bool needs { Win32Sys } {
+    Win32Sys.window_role(title, role) == 0
+}
+
+pub fn focus_window(title: str) -> bool needs { Win32Sys } {
+    Win32Sys.focus_window(title) == 0
 }
 
 pub fn launch_update() -> bool needs { Win32Sys } {
@@ -187,17 +256,21 @@ pub fn restore_shell() -> str needs { Win32Sys } {
     registry(2, "")
 }
 
+pub fn action(code: u32, path: str, dest: str) -> bool needs { Win32Sys } {
+    Win32Sys.action(code, path, dest) == 0
+}
+
 test "parses a Win32 window snapshot" {
-    let windows = parse_windows("123\t456\t1\tVisual Studio Code\n789\t22\t2\tTerminal\n")
+    let windows = parse_windows("123\t456\t1\tVisual Studio Code\tC:\\Code.exe\n789\t22\t6\tTerminal\n")
     assert windows.len() == 2
     assert windows[0].handle == 123 && windows[0].active && !windows[0].minimized
-    assert windows[1].title == "Terminal" && windows[1].minimized
+    assert windows[0].exe.ends_with("Code.exe")
+    assert windows[1].title == "Terminal" && windows[1].minimized && windows[1].own
 }
 
 test "parses a Win32 status snapshot" {
-    let status = parse_status("time=16.39\ndate=2026-12-30\nbattery=82\nac=1\nexplorer=1\n")
+    let status = parse_status("time=16.39\ndate=2026-12-30\nbattery=82\nac=1\nexplorer=1\nscreen=1920,1080\ndpi=144\nvolume=40\nbias=-420\n")
     assert status.supported && status.time == "16.39" && status.battery == 82
     assert status.ac && status.explorer
+    assert status.screen_w == 1920.0 && status.dpi == 144.0 && status.volume == 40 && status.bias == -420
 }
-
-pub fn action(code: u32, path: str, dest: str) -> bool needs { Win32Sys } { Win32Sys.action(code, path, dest) == 0 }

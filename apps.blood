@@ -1,0 +1,207 @@
+/// Daftar aplikasi, sematan, riwayat, dan pengelompokan jendela taskbar.
+namespace blood_shell
+
+pub struct AppEntry {
+    name: str = ""
+    path: str = ""
+    icon: str = ""
+}
+
+/// Satu tombol taskbar: semua jendela dari executable yang sama.
+pub struct TaskGroup {
+    key: str = ""
+    label: str = ""
+    exe: str = ""
+    handles: Vec<u64> = []
+    active: bool = false
+    pinned_app: u64 = 18446744073709551615
+    explorer: bool = false
+}
+
+priv fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
+
+priv fn strip_ext(name: str) -> str {
+    let n = lower(name)
+    if n.ends_with(".lnk") || n.ends_with(".url") { name[0..name.len() - 4].clone() } else { name.clone() }
+}
+
+priv fn app_wanted(name: str) -> bool {
+    let n = lower(name)
+    !(n.contains("uninstall") || n.contains("uninstal") || n.contains("readme") ||
+        n.contains("help") || n.contains("documentation") || n.contains("website"))
+}
+
+priv fn insert_app(mut apps: Vec<AppEntry>, move app: AppEntry) {
+    let key = lower(app.name)
+    for existing in apps {
+        if lower(existing.name) == key { return }
+    }
+    apps.push(move app)
+    let at = apps.len() - 1
+    while at > 0 && lower(apps[at].name) < lower(apps[at - 1].name) {
+        apps.swap(at, at - 1)
+        at -= 1
+    }
+}
+
+priv fn scan_apps(mut apps: Vec<AppEntry>, dir: str, depth: u64) needs { std.sys.Fs, win32.Win32Sys } {
+    if depth > 4 || apps.len() >= MAX_APPS { return }
+    let listed = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return
+    }
+    for entry in listed {
+        if apps.len() >= MAX_APPS { return }
+        let full = std.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            scan_apps(mut apps, full, depth + 1)
+        } else if lower(entry.name).ends_with(".lnk") {
+            let name = strip_ext(entry.name)
+            if app_wanted(name) {
+                insert_app(mut apps, AppEntry { name, path: full.clone(), icon: win32.resolve_icon(full) })
+            }
+        }
+    }
+}
+
+priv fn load_apps() -> Vec<AppEntry> needs { std.sys.Env, std.sys.Fs, win32.Win32Sys } {
+    let apps: Vec<AppEntry> = []
+    let appdata = std.sys.Env.var("APPDATA") ?? ""
+    if !appdata.is_empty() {
+        scan_apps(mut apps, std.path.join(appdata, "Microsoft\\Windows\\Start Menu\\Programs"), 0)
+    }
+    let program_data = std.sys.Env.var("PROGRAMDATA") ?? ""
+    if !program_data.is_empty() {
+        scan_apps(mut apps, std.path.join(program_data, "Microsoft\\Windows\\Start Menu\\Programs"), 0)
+    }
+    // Pengaturan tidak punya .lnk di Start Menu, jadi ditambahkan manual.
+    insert_app(mut apps, AppEntry { name: "Pengaturan", path: "ms-settings:", icon: "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}" })
+    if apps.len() < 3 {
+        insert_app(mut apps, AppEntry { name: "Terminal", path: "wt.exe", icon: "wt.exe" })
+        insert_app(mut apps, AppEntry { name: "Notepad", path: "notepad.exe", icon: "C:\\Windows\\System32\\notepad.exe" })
+        insert_app(mut apps, AppEntry { name: "Task Manager", path: "taskmgr.exe", icon: "C:\\Windows\\System32\\Taskmgr.exe" })
+    }
+    apps
+}
+
+priv fn find_app(apps: Vec<AppEntry>, name: str) -> Option<u64> {
+    for i in 0..apps.len() {
+        if apps[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn data_file(name: str) -> str needs { std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
+    std.path.join(std.path.join(local, "BloodShell"), name)
+}
+
+priv fn load_lines(name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(data_file(name))? } catch {
+        std.sys.IoError { .. } => return []
+        std.Malformed { .. } => return []
+    }
+    let out: Vec<str> = []
+    for line in text.lines() { if !line.is_empty() { out.push(line.clone()) } }
+    out
+}
+
+priv fn save_lines(name: str, lines: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let text = ""
+    for line in lines { text = "${text}${line}\n" }
+    let path = data_file(name)
+    let parent = std.path.parent(path) ?? "."
+    try {
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+priv fn has_name(list: Vec<str>, name: str) -> bool {
+    for item in list { if item == name { return true } }
+    false
+}
+
+priv fn without(list: Vec<str>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in list { if item != name { out.push(item.clone()) } }
+    out
+}
+
+priv fn toggled(list: Vec<str>, name: str) -> Vec<str> {
+    let out = without(list, name)
+    if !has_name(list, name) { out.push(name.clone()) }
+    out
+}
+
+/// Aplikasi di grid "Disematkan": sematan pengguna, dilengkapi sampai 18 petak.
+priv fn pinned_tiles(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in s.pinned {
+        if find_app(s.apps, name) is .Some(i) && out.len() < 18 { out.push(i) }
+    }
+    if s.pinned.is_empty() {
+        for i in 0..s.apps.len() {
+            if out.len() >= 18 { break }
+            out.push(i)
+        }
+    }
+    out
+}
+
+priv fn matching_apps(s: State, query: str, limit: u64) -> Vec<u64> {
+    let q = lower(query)
+    let out: Vec<u64> = []
+    // Awalan lebih relevan daripada kecocokan di tengah nama.
+    for i in 0..s.apps.len() {
+        if out.len() < limit && lower(s.apps[i].name).starts_with(q) { out.push(i) }
+    }
+    for i in 0..s.apps.len() {
+        let name = lower(s.apps[i].name)
+        if out.len() < limit && !name.starts_with(q) && name.contains(q) { out.push(i) }
+    }
+    out
+}
+
+priv fn exe_stem(exe: str) -> str {
+    let parts = exe.split("\\")
+    if parts.is_empty() { return "" }
+    let last = parts[parts.len() - 1].clone()
+    let n = lower(last)
+    if n.ends_with(".exe") { last[0..last.len() - 4].clone() } else { last }
+}
+
+/// Urutan taskbar: Penjelajah Berkas, sematan, lalu jendela lain sesuai kemunculan.
+priv fn task_groups(s: State) -> Vec<TaskGroup> {
+    let groups: Vec<TaskGroup> = []
+    groups.push(TaskGroup { key: "explorer", label: "Penjelajah Berkas", explorer: true })
+    for name in s.bar_pins {
+        if find_app(s.apps, name) is .Some(i) {
+            groups.push(TaskGroup { key: "pin:${name}", label: name.clone(), pinned_app: i })
+        }
+    }
+    for w in s.windows {
+        let own_explorer = w.own
+        let stem = lower(exe_stem(w.exe))
+        let key = if w.exe.is_empty() { "hwnd:${w.handle}" } else { lower(w.exe) }
+        let found: u64 = NONE
+        for g in 0..groups.len() {
+            if found != NONE { break }
+            if own_explorer && groups[g].explorer { found = g }
+            else if !own_explorer && groups[g].key == key { found = g }
+            else if !own_explorer && groups[g].pinned_app != NONE && !stem.is_empty() {
+                let app = groups[g].pinned_app
+                if exe_stem(s.apps[app].icon) != "" && lower(s.apps[app].icon).contains(stem) { found = g }
+            }
+        }
+        if found == NONE {
+            groups.push(TaskGroup { key: key.clone(), label: w.title.clone(), exe: w.exe.clone() })
+            found = groups.len() - 1
+        }
+        if groups[found].exe.is_empty() && !own_explorer { groups[found].exe = w.exe.clone() }
+        groups[found].handles.push(w.handle)
+        if w.active { groups[found].active = true }
+    }
+    groups
+}

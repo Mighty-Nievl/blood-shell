@@ -1,822 +1,1059 @@
+/// Blood Shell: shell desktop bergaya Windows 11. Satu proses, lima window:
+/// desktop, taskbar, flyout (Start dkk.), context menu, dan Penjelajah Berkas.
 namespace blood_shell
 
-const VERSION: str = "0.5.0"
+const VERSION: str = "0.6.0"
 const MAX_ENTRIES: u64 = 500
 const MAX_APPS: u64 = 400
+const NONE: u64 = 18446744073709551615
+const TASKBAR_H: f32 = 48.0
 
-pub struct Place {
-    label: str = ""
-    path: str = ""
+@derive(Copy, Eq) pub enum Win { Desktop, Taskbar, Flyout, Menu, Files }
+
+@derive(Copy, Eq) pub enum Flyout { Closed, Start, Quick, Calendar, TaskView, Widgets }
+
+@derive(Copy, Eq) pub enum MenuKind {
+    Closed, Desktop, DeskItem, FileItem, FolderBlank, StartApp, BarItem, StartX, Sort,
 }
 
-pub struct FileEntry {
-    name: str = ""
-    path: str = ""
-    icon: str = ""
-    meta: str = ""
-    is_dir: bool = false
-    hidden: bool = false
-    image: ui.ImageId = ui.ImageId.none()
+/// Semua perintah yang bisa dijalankan dari menu, command bar, atau tombol.
+@derive(Copy, Eq) pub enum Action {
+    Open, OpenLocation, RunAdmin, Cut, Copy, Paste, Rename, Delete, Properties, CopyPath,
+    Terminal, NewFolder, Refresh, SortName, SortDate, SortKind, SortSize, ToggleHidden,
+    Display, Personalize, PinStart, PinBar, CloseWindows, NewWindow, ShowDesktop,
+    TaskManager, Settings, Explorer, Search, Apps, Power, Devices, Network, SystemInfo,
+    Run, Lock, SignOut, Sleep, Restart, Shutdown, RestoreExplorer, Update, Quit,
 }
 
-pub struct AppEntry {
-    name: str = ""
-    path: str = ""
-    icon: str = ""
-    image: ui.ImageId = ui.ImageId.none()
-    source: str = ""
+/// Context menu yang sedang tampil. `x`/`y` dalam point layar.
+@derive(Copy)
+pub struct MenuReq {
+    kind: MenuKind = .Closed
+    index: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
 }
-
-@derive(Copy, Eq) pub enum Win { Main }
 
 pub enum Msg {
-    ToggleLauncher, ToggleFiles, ClosePanel, Place(u64), Select(u64), ToggleTheme,
-    Refresh, Back, OpenSelected, LaunchApp(u64), ActivateWindow(u64),
-    CloseWindow(u64), RestoreExplorer, ToggleHidden, Update, Search(ui.FieldChange), Quit,
-    ContextDesktop, ContextFile(u64), ContextApp(u64), CloseContext, ContextOpen, ContextExplorer,
-    Panel(u64), FileAction(u32), RenameField(ui.FieldChange), RenameApply, PowerMenu, Paste, PinApp, AllApps, NewTab, Tab(u64), OpenUri(str), Power(u32), Snap(u32)
+    Tick
+    Hotkey(u32)
+    Escape
+    Toggle(Flyout)
+    CloseFlyout
+    CloseMenu
+    FocusSearch
+    FocusRename
+    OpenMenu(Win, MenuReq)
+    /// Perintah dari context menu.
+    Run(Action)
+    /// Perintah dari tombol atau pintasan keyboard di window tertentu.
+    Do(Win, Action)
+    DesktopSelect(u64)
+    DesktopOpen(u64)
+    DesktopBlank
+    DesktopClose
+    TaskClick(u64)
+    Activate(u64)
+    CloseHwnd(u64)
+    Search(ui.FieldChange)
+    LaunchApp(u64)
+    LaunchTop
+    OpenHit(u64)
+    ToggleAllApps
+    TogglePower
+    OpenUri(str)
+    ToggleMute
+    VolumeStart(i64)
+    VolumeTo(i64)
+    VolumeEnd
+    ToggleTheme
+    CalShift(i64)
+    OpenFolder(str)
+    CloseExplorer
+    Go(str)
+    Select(u64)
+    Open(u64)
+    OpenSelected
+    SelectStep(i64)
+    Back
+    Forward
+    Up
+    NewTab
+    CloseTab(u64)
+    CloseCurrentTab
+    Tab(u64)
+    SortBy(u64)
+    Filter(ui.FieldChange)
+    RenameEdit(ui.FieldChange)
+    RenameApply
 }
 
 priv fn search_changed(move change: ui.FieldChange) -> Msg { .Search(change) }
-priv fn rename_changed(move change: ui.FieldChange) -> Msg { .RenameField(change) }
+priv fn filter_changed(move change: ui.FieldChange) -> Msg { .Filter(change) }
+priv fn rename_changed(move change: ui.FieldChange) -> Msg { .RenameEdit(change) }
 
 pub struct State {
-    launcher: bool = false
-    files: bool = false
-    place: u64 = 0
-    selected: u64 = 0
     dark: bool = true
+    theme_locked: bool = false
     home: str = ""
-    current_path: str = ""
-    history: Vec<str> = []
-    places: Vec<Place> = []
-    entries: Vec<FileEntry> = []
-    total_entries: u64 = 0
-    windows: Vec<win32.WindowInfo> = []
-    apps: Vec<AppEntry> = []
-    query: ui.TextField = ui.TextField {}
-    show_hidden: bool = false
+    exe_dir: str = ""
+    user: str = ""
     status: win32.Status = win32.Status {}
     notice: str = ""
-    icons_dirty: bool = true
-    context_kind: u64 = 0
-    context_index: u64 = 0
-    panel: u64 = 0
-    clip_path: str = ""
-    clip_cut: bool = false
+    ticks: u64 = 0
+
+    desk: Vec<FileEntry> = []
+    desk_sel: u64 = 18446744073709551615
+    desk_renaming: u64 = 18446744073709551615
+
+    apps: Vec<AppEntry> = []
     pinned: Vec<str> = []
-    all_apps: bool = false
-    tabs: Vec<str> = []
+    bar_pins: Vec<str> = []
     recent: Vec<str> = []
-    rename: ui.TextField = ui.TextField {}
+    windows: Vec<win32.WindowInfo> = []
+
+    flyout: Flyout = .Closed
+    flyout_focused: bool = false
+    closed_flyout: Flyout = .Closed
+    closed_at: i64 = 0
+    query: ui.TextField = ui.TextField {}
+    hits: Vec<FileEntry> = []
+    all_apps: bool = false
     power_menu: bool = false
-    desktop_images: Vec<ui.ImageId> = []
-    acrylic_done: bool = false
+    cal_shift: i64 = 0
+
+    menu: MenuReq = MenuReq {}
+    menu_focused: bool = false
+
+    files_open: bool = false
+    tabs: Vec<FolderTab> = []
+    tab: u64 = 0
+    entries: Vec<FileEntry> = []
+    selected: u64 = 18446744073709551615
+    sort_key: u64 = 0
+    sort_desc: bool = false
+    show_hidden: bool = false
+    filter: ui.TextField = ui.TextField {}
+    renaming: u64 = 18446744073709551615
+    rename: ui.TextField = ui.TextField {}
+    /// Nilai terakhir yang dikirim, supaya seretan tidak memanggil sistem berulang.
+    volume_sent: i64 = -1
+    vol_drag: bool = false
+
+    /// Window yang perlu diberi fokus keyboard setelah tampil.
+    focus_win: Option<Win> = .None
+    focus_wait: u64 = 0
+    gfx: Vec<Map<str, ui.ImageId>> = []
+    images_dirty: bool = true
+    wallpaper: ui.ImageId = ui.ImageId.none()
+    wallpaper_for: Option<bool> = .None
+    glass_for: Option<bool> = .None
+    glass_bar: bool = false
+    glass_fly: bool = false
+    glass_menu: bool = false
+    role_desk: bool = false
+    role_bar: bool = false
+    role_fly: bool = false
+    role_menu: bool = false
+    files_role: bool = false
 }
 
-priv fn short_title(title: str) -> str {
-    if title.len() <= 13 { return title.clone() }
-    let at = title.floor_char_boundary(12)
-    "${title[0..at]}…"
-}
+priv fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn most(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 
-priv fn format_size(bytes: u64) -> str {
-    if bytes < 1024 { return "${bytes} B" }
-    if bytes < 1024 * 1024 { return "${bytes / 1024} KB" }
-    if bytes < 1024 * 1024 * 1024 { return "${bytes / (1024 * 1024)} MB" }
-    "${bytes / (1024 * 1024 * 1024)} GB"
-}
-
-priv fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
-
-priv fn strip_ext(name: str) -> str {
-    if lower(name).ends_with(".lnk") { name[0..name.len() - 4].clone() } else { name.clone() }
-}
-
-priv fn app_wanted(name: str) -> bool {
-    let n = lower(name)
-    !(n.contains("uninstall") || n.contains("uninstal") || n.contains("readme") ||
-        n.contains("help") || n.contains("documentation") || n.contains("website"))
-}
-
-priv fn insert_app(mut apps: Vec<AppEntry>, move app: AppEntry) {
-    let key = lower(app.name)
-    for existing in apps {
-        if lower(existing.name) == key { return }
-    }
-    apps.push(move app)
-    let at = apps.len() - 1
-    while at > 0 && lower(apps[at].name) < lower(apps[at - 1].name) {
-        apps.swap(at, at - 1)
-        at -= 1
-    }
-}
-
-priv fn scan_apps(mut apps: Vec<AppEntry>, dir: str, source: str, depth: u64) needs { std.sys.Fs, win32.Win32Sys } {
-    if depth > 4 || apps.len() >= MAX_APPS { return }
-    let listed = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { .. } => return
-    }
-    for entry in listed {
-        if apps.len() >= MAX_APPS { return }
-        let full = std.path.join(dir, entry.name)
-        if entry.kind is .Dir {
-            scan_apps(mut apps, full, source, depth + 1)
-        } else if lower(entry.name).ends_with(".lnk") {
-            let name = strip_ext(entry.name)
-            if app_wanted(name) {
-                insert_app(mut apps, AppEntry { name, path: full.clone(), icon: win32.resolve_icon(full), source: source.clone() })
-            }
-        }
+/// Ukuran layar dalam point (piksel fisik dibagi skala DPI).
+priv fn screen(s: State) -> (f32, f32) {
+    let scale = s.status.dpi / 96.0
+    if s.status.screen_w > 0.0 && s.status.screen_h > 0.0 && scale > 0.0 {
+        (s.status.screen_w / scale, s.status.screen_h / scale)
+    } else {
+        (1366.0, 768.0)
     }
 }
 
-priv fn load_apps() -> Vec<AppEntry> needs { std.sys.Env, std.sys.Fs, win32.Win32Sys } {
-    let apps: Vec<AppEntry> = []
-    let appdata = std.sys.Env.var("APPDATA") ?? ""
-    if !appdata.is_empty() {
-        scan_apps(mut apps, std.path.join(appdata, "Microsoft\\Windows\\Start Menu\\Programs"), "Pengguna", 0)
+/// (x, y, w, h) flyout: 12 point di atas taskbar, posisi mengikuti Windows 11.
+priv fn flyout_rect(s: State) -> (f32, f32, f32, f32) {
+    let (sw, sh) = screen(s)
+    let bottom = sh - TASKBAR_H - 12.0
+    let room = bottom - 12.0
+    let (w, want_h): (f32, f32) = match s.flyout {
+        .Closed | .Start => (642.0, 700.0),
+        .Quick => (360.0, 356.0),
+        .Calendar => (336.0, 476.0),
+        .TaskView => (960.0, 540.0),
+        .Widgets => (380.0, 620.0),
     }
-    let program_data = std.sys.Env.var("PROGRAMDATA") ?? ""
-    if !program_data.is_empty() {
-        scan_apps(mut apps, std.path.join(program_data, "Microsoft\\Windows\\Start Menu\\Programs"), "Sistem", 0)
+    let width = least(w, sw - 24.0)
+    let height = least(want_h, room)
+    let x = match s.flyout {
+        .Quick | .Calendar => sw - width - 12.0,
+        .Widgets => 12.0,
+        _ => (sw - width) / 2.0,
     }
-    if apps.is_empty() {
-        insert_app(mut apps, AppEntry { name: "Terminal", path: "wt.exe", icon: "wt.exe", source: "Bawaan" })
-        insert_app(mut apps, AppEntry { name: "Pengaturan", path: "ms-settings:", icon: "ms-settings:", source: "Bawaan" })
-        insert_app(mut apps, AppEntry { name: "Catatan", path: "notepad.exe", icon: "notepad.exe", source: "Bawaan" })
-    }
-    apps
+    (x, bottom - height, width, height)
 }
 
-priv fn filtered_apps(s: State) -> Vec<u64> {
-    let q = lower(s.query.value)
-    let out: Vec<u64> = []
-    for i in 0..s.apps.len() {
-        if (q.is_empty() && (s.all_apps || s.pinned.is_empty() || s.pinned.contains(s.apps[i].name))) || (!q.is_empty() && lower(s.apps[i].name).contains(q)) {
-            out.push(i)
-            if out.len() >= 96 { break }
-        }
+/// Status sistem; di pratinjau non-Windows jam dan tanggal diisi dari UTC.
+priv fn system_status() -> win32.Status needs { win32.Win32Sys, std.sys.Clock } {
+    let status = win32.status()
+    if !status.supported {
+        let minutes = std.time.wall_ns() / 60000000000
+        let (year, month, day) = civil_from_days(minutes / 1440)
+        status.time = "${two((minutes / 60) % 24)}:${two(minutes % 60)}"
+        status.date = "${year}-${two(month)}-${two(day)}"
     }
-    out
+    status
 }
 
 priv fn home_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? "."
 }
 
-priv fn make_places(home: str) -> Vec<Place> {
-    let root = if std.os.target() is .Windows { "C:\\" } else { "/" }
-    [
-        Place { label: "Beranda", path: home.clone() },
-        Place { label: "Dokumen", path: std.path.join(home, "Documents") },
-        Place { label: "Unduhan", path: std.path.join(home, "Downloads") },
-        Place { label: "Gambar", path: std.path.join(home, "Pictures") },
-        Place { label: "Musik", path: std.path.join(home, "Music") },
-        Place { label: if std.os.target() is .Windows { "Drive C" } else { "Akar" }, path: root },
-    ]
+priv fn exe_dir() -> str needs { std.sys.Process } {
+    let own = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { .. } => return ""
+    }
+    std.path.parent(own) ?? ""
 }
 
-priv fn insert_entry(mut entries: Vec<FileEntry>, move entry: FileEntry) {
-    entries.push(move entry)
-    let at = entries.len() - 1
-    while at > 0 {
-        let cur = entries[at]
-        let prev = entries[at - 1]
-        let before = (cur.is_dir && !prev.is_dir) ||
-            (cur.is_dir == prev.is_dir && lower(cur.name) < lower(prev.name))
-        if !before { break }
-        entries.swap(at, at - 1)
-        at -= 1
-    }
-}
-
-priv fn load_entries(mut s: State, path: str) needs { std.sys.Fs, win32.Win32Sys } {
-    s.current_path = path.clone()
-    s.selected = 0
-    s.entries = []
-    s.total_entries = 0
-    s.icons_dirty = true
-    let listed = try { std.sys.Fs.list(path)? } catch {
-        std.sys.IoError { .. } => {
-            s.notice = "Folder tidak bisa dibuka: $path"
-            return
-        }
-    }
-    for entry in listed {
-        let junction = entry.kind is .Symlink
-        if !s.show_hidden && (entry.hidden || junction || entry.name.starts_with(".")) { continue }
-        s.total_entries += 1
-        if s.entries.len() >= MAX_ENTRIES { continue }
-        let full = std.path.join(path, entry.name)
-        let is_dir = entry.kind is .Dir
-        let meta = if is_dir {
-            "Folder"
-        } else if junction {
-            "Tautan"
-        } else {
-            let size = try { std.sys.Fs.stat(full)?.len } catch {
-                std.sys.IoError { .. } => 0
-            }
-            format_size(size)
-        }
-        insert_entry(mut s.entries, FileEntry {
-            name: entry.name.clone(),
-            path: full.clone(),
-            icon: win32.resolve_icon(full),
-            meta: if entry.hidden { "$meta · tersembunyi" } else { meta },
-            is_dir,
-            hidden: entry.hidden,
-        })
-    }
-    if s.total_entries > MAX_ENTRIES {
-        s.notice = "Menampilkan ${MAX_ENTRIES} dari ${s.total_entries} item. Thumbnail tetap mati."
-    } else if s.notice.starts_with("Menampilkan") {
-        s.notice = ""
-    }
-}
-
-priv fn heartbeat() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+priv fn heartbeat() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let base = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
     let dir = std.path.join(base, "BloodShell")
-    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     try {
+        std.sys.Fs.make_dir_all(dir)?
         std.sys.write_text(std.path.join(dir, "heartbeat.txt"), "${std.time.wall_ns()}\n")?
-        true
     } catch {
-        std.sys.IoError { .. } => false
+        std.sys.IoError { .. } => return
     }
 }
 
-priv fn refresh(mut s: State) needs { win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    for _ in 0..16u64 {
-        let event = win32.poll_event()
-        if event == 0 { break }
-        if event == 1 { s.launcher = true; s.files = false }
-        if event == 2 { s.files = true; s.launcher = false }
-        if event == 3 { s.notice = "Tekan Keluar di launcher untuk menutup prototipe."; s.launcher = true }
-        if event == 4 || event == 5 { s.launcher = !s.launcher; if s.launcher { s.files = false } }
-        if event == 6 { s.notice = "Tray Blood Shell aktif. Ctrl+Alt+Space membuka launcher." }
+/// Isi desktop sungguhan: Recycle Bin, Desktop pengguna (termasuk OneDrive), Desktop publik.
+priv fn desktop_entries(home: str, bias: i64) -> Vec<FileEntry> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<FileEntry> = []
+    out.push(FileEntry { name: "Recycle Bin", path: "shell:RecycleBinFolder", icon: "@recycle", kind: "Sistem" })
+    let folders: Vec<str> = []
+    folders.push(std.path.join(home, "Desktop"))
+    if std.sys.Env.var("OneDrive") is .Some(cloud) { folders.push(std.path.join(cloud, "Desktop")) }
+    if std.sys.Env.var("PUBLIC") is .Some(shared) { folders.push(std.path.join(shared, "Desktop")) }
+    for folder in folders {
+        let listed = read_folder(folder, false, bias, "")
+        if listed is .None { continue }
+        let items = listed ?? []
+        sort_entries(mut items, 0, false)
+        for item in items {
+            if out.len() >= 96 { break }
+            let shown = if item.is_dir { item.name.clone() } else { strip_ext(item.name) }
+            let taken = false
+            for have in out { if have.name == shown { taken = true } }
+            if taken { continue }
+            out.push(FileEntry {
+                name: shown,
+                path: item.path.clone(),
+                icon: item.icon.clone(),
+                kind: item.kind.clone(),
+                is_dir: item.is_dir,
+            })
+        }
     }
-    s.windows = win32.windows()
-    s.status = win32.status()
-    let _ = heartbeat()
+    out
 }
 
-priv fn pin_file() -> str needs { std.sys.Env } {
-    let local = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
-    std.path.join(local, "BloodShell\\pinned.txt")
+priv fn refresh_desktop(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.desk_renaming != NONE { return }
+    let fresh = desktop_entries(s.home, s.status.bias)
+    let same = fresh.len() == s.desk.len()
+    if same {
+        for i in 0..fresh.len() {
+            if fresh[i].path != s.desk[i].path { same = false }
+        }
+    }
+    if same { return }
+    let chosen = if s.desk_sel < s.desk.len() { s.desk[s.desk_sel].path.clone() } else { "" }
+    s.desk = fresh
+    s.desk_sel = NONE
+    for i in 0..s.desk.len() {
+        if s.desk[i].path == chosen { s.desk_sel = i }
+    }
+    s.images_dirty = true
 }
-priv fn save_pins(s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let text = ""
-    for name in s.pinned { text = "${text}${name}\n" }
-    try { std.sys.write_text(pin_file(), text)?; true } catch { std.sys.IoError { .. } => false }
-}
+
 priv fn initial_state() -> State needs {
-    win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock
+    win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process
 } {
-    let home = home_dir()
-    let s = State { home: home.clone(), places: make_places(home), apps: load_apps() }
-    let pin_text = try { std.sys.Fs.read_text(pin_file())? } catch {
-        std.sys.IoError { .. } => "Terminal\nPengaturan\nCatatan\n"
-        std.Malformed { .. } => "Terminal\nPengaturan\nCatatan\n"
-    }
-    for line in pin_text.lines() { if !line.is_empty() { s.pinned.push(line.clone()) } }
     let started = win32.start()
+    let home = home_dir()
+    let s = State {
+        home: home.clone(),
+        exe_dir: exe_dir(),
+        user: std.sys.Env.var("USERNAME") ?? std.sys.Env.var("USER") ?? "Pengguna",
+    }
+    s.status = system_status()
+    if s.status.supported { s.dark = !s.status.light }
+    s.windows = win32.windows()
+    s.apps = load_apps()
+    let marker = try { std.sys.Fs.exists(data_file("pinned.txt"))? } catch { std.sys.IoError { .. } => false }
+    s.pinned = load_lines("pinned.txt")
+    if !marker { s.pinned = ["Terminal", "Pengaturan", "Notepad"].to_vec() }
+    // Daftar lama bisa berisi nama yang tidak ada lagi; kalau semuanya hilang, pakai isi Start Menu.
+    let known = false
+    for name in s.pinned { if find_app(s.apps, name) is .Some(_) { known = true } }
+    if !known { s.pinned = [] }
+    s.bar_pins = load_lines("taskbar.txt")
+    s.recent = load_lines("recent.txt")
+    s.desk = desktop_entries(home, s.status.bias)
     if !started && std.os.target() is .Windows {
         s.notice = "Jembatan Win32 gagal mulai. Antarmuka tetap bisa dipakai."
     }
-    load_entries(mut s, s.home.clone())
-    refresh(mut s)
+    heartbeat()
     s
+}
+
+priv fn tick(mut s: State) needs { win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    s.ticks += 1
+    let before = s.windows.len()
+    s.status = system_status()
+    s.windows = win32.windows()
+    if !s.theme_locked && s.status.supported { s.dark = !s.status.light }
+    if before != s.windows.len() || s.ticks % 8 == 0 { s.images_dirty = true }
+    if s.ticks % 4 == 0 { heartbeat() }
+    if s.ticks % 6 == 0 { refresh_desktop(mut s) }
+}
+
+priv fn close_menu(mut s: State) {
+    if s.menu.kind == .Closed { return }
+    s.menu = MenuReq {}
+    s.menu_focused = false
+    if s.flyout != .Closed {
+        s.flyout_focused = false
+        s.focus_win = .Some(Win.Flyout)
+        s.focus_wait = 2
+    }
+}
+
+priv fn close_overlays(mut s: State) {
+    s.flyout = .Closed
+    s.flyout_focused = false
+    s.menu = MenuReq {}
+    s.menu_focused = false
+    s.power_menu = false
+    s.query = ui.TextField {}
+    s.hits = []
+}
+
+priv fn toggle_flyout(mut s: State, which: Flyout) needs { std.sys.Clock } {
+    s.menu = MenuReq {}
+    s.menu_focused = false
+    s.power_menu = false
+    // Klik tombol yang sama bisa membuat flyout menutup karena kehilangan fokus lebih dulu.
+    let just_closed = s.closed_flyout == which && std.time.wall_ns() - s.closed_at < 300000000
+    s.closed_flyout = .Closed
+    if s.flyout == which || (s.flyout == .Closed && just_closed) {
+        close_overlays(mut s)
+        return
+    }
+    s.flyout = which
+    s.flyout_focused = false
+    s.query = ui.TextField {}
+    s.hits = []
+    s.all_apps = false
+    s.cal_shift = 0
+    s.volume_sent = -1
+    s.images_dirty = true
+    s.focus_win = .Some(Win.Flyout)
+    s.focus_wait = 2
+}
+
+priv fn open_explorer(mut s: State, path: str) needs { std.sys.Fs } {
+    close_overlays(mut s)
+    s.files_open = true
+    navigate(mut s, path)
+    s.images_dirty = true
+    s.focus_win = .Some(Win.Files)
+    s.focus_wait = 2
+}
+
+priv fn remember(mut s: State, name: str) needs { std.sys.Env, std.sys.Fs } {
+    let next: Vec<str> = []
+    next.push(name.clone())
+    for item in s.recent { if item != name && next.len() < 6 { next.push(item.clone()) } }
+    s.recent = next
+    save_lines("recent.txt", s.recent)
+}
+
+priv fn open_target(mut s: State, path: str, label: str) needs { win32.Win32Sys } {
+    if win32.open_path(path) {
+        close_overlays(mut s)
+        s.notice = ""
+    } else {
+        s.notice = "${label} tidak berhasil dibuka."
+    }
+}
+
+priv fn launch_app(mut s: State, index: u64) needs { win32.Win32Sys, std.sys.Env, std.sys.Fs } {
+    if index >= s.apps.len() { return }
+    let name = s.apps[index].name.clone()
+    let path = s.apps[index].path.clone()
+    remember(mut s, name)
+    open_target(mut s, path, name)
+}
+
+priv fn open_desktop_item(mut s: State, index: u64) needs { win32.Win32Sys, std.sys.Fs } {
+    if index >= s.desk.len() { return }
+    let path = s.desk[index].path.clone()
+    let name = s.desk[index].name.clone()
+    if s.desk[index].is_dir { open_explorer(mut s, path) }
+    else { open_target(mut s, path, name) }
 }
 
 priv fn open_entry(mut s: State, index: u64) needs { win32.Win32Sys, std.sys.Fs } {
     if index >= s.entries.len() { return }
-    let entry = s.entries[index]
-    if entry.is_dir {
-        s.history.push(s.current_path.clone()); s.recent.push(entry.path.clone())
-        load_entries(mut s, entry.path.clone())
-    } else if !win32.open_path(entry.path) {
-        s.notice = "Tidak ada aplikasi yang berhasil membuka ${entry.name}."
+    let path = s.entries[index].path.clone()
+    let name = s.entries[index].name.clone()
+    if s.entries[index].is_dir {
+        navigate(mut s, path)
+        s.images_dirty = true
+    } else {
+        open_target(mut s, path, name)
     }
+}
+
+priv fn search_hits(s: State) -> Vec<FileEntry> needs { std.sys.Fs } {
+    let out: Vec<FileEntry> = []
+    let query = s.query.value.clone()
+    if query.len() < 2 { return out }
+    for folder in ["Desktop", "Documents", "Downloads", "Pictures"] {
+        let listed = read_folder(std.path.join(s.home, folder), false, s.status.bias, query)
+        if listed is .None { continue }
+        let found = listed ?? []
+        for item in found {
+            if out.len() >= 5 { return out }
+            out.push(FileEntry {
+                name: item.name.clone(), path: item.path.clone(), icon: item.icon.clone(),
+                kind: item.kind.clone(), is_dir: item.is_dir,
+            })
+        }
+    }
+    out
+}
+
+priv fn task_click(mut s: State, index: u64) needs { win32.Win32Sys, std.sys.Env, std.sys.Fs } {
+    let groups = task_groups(s)
+    if index >= groups.len() { return }
+    close_overlays(mut s)
+    let handles = groups[index].handles.clone()
+    if handles.is_empty() {
+        if groups[index].explorer {
+            if s.files_open { s.focus_win = .Some(Win.Files); s.focus_wait = 1 }
+            else { open_explorer(mut s, s.home.clone()) }
+        } else if groups[index].pinned_app != NONE {
+            launch_app(mut s, groups[index].pinned_app)
+        }
+        return
+    }
+    // Klik ikon aplikasi aktif: satu window diminimalkan, beberapa window digilir.
+    if groups[index].active {
+        if handles.len() == 1 {
+            let _ = win32.action(16, "${handles[0]}", "")
+            return
+        }
+        let at: u64 = 0
+        for i in 0..handles.len() {
+            for w in s.windows { if w.handle == handles[i] && w.active { at = i } }
+        }
+        let _ = win32.activate(handles[(at + 1) % handles.len()])
+    } else if !win32.activate(handles[0]) {
+        s.notice = "Jendela itu sudah tidak tersedia."
+    }
+}
+
+priv fn hotkey(mut s: State, code: u32) needs { win32.Win32Sys, std.sys.Fs, std.sys.Clock } {
+    // 1 Ctrl+Alt+Space, 2 Ctrl+Alt+E, 3 Ctrl+Alt+Q, 4-6 tray, 7 Win, 8 Win+E, 9 Win+D.
+    // Klik ganda tray mengirim 4,5,4: klik hanya membuka, 5 diabaikan.
+    if code == 1 || code == 7 { toggle_flyout(mut s, .Start) }
+    else if code == 4 {
+        if s.flyout != .Start { toggle_flyout(mut s, .Start) }
+    }
+    else if code == 2 || code == 8 { open_explorer(mut s, s.home.clone()) }
+    else if code == 3 || code == 6 {
+        if s.flyout != .Start { toggle_flyout(mut s, .Start) }
+        s.power_menu = true
+    } else if code == 9 {
+        close_overlays(mut s)
+        let _ = win32.action(17, "", "")
+    }
+}
+
+priv fn escape(mut s: State) {
+    if s.menu.kind != .Closed { close_menu(mut s) }
+    else if s.renaming != NONE || s.desk_renaming != NONE {
+        s.renaming = NONE
+        s.desk_renaming = NONE
+    } else if s.power_menu { s.power_menu = false }
+    else if s.flyout != .Closed { close_overlays(mut s) }
+    else {
+        s.selected = NONE
+        s.desk_sel = NONE
+    }
+}
+
+/// Seperti Windows: nama file terseleksi tanpa ekstensi, nama folder seluruhnya.
+priv fn rename_field(name: str, is_dir: bool) -> ui.TextField {
+    let field = ui.TextField { value: name.clone() }
+    let stem = name.len()
+    if !is_dir {
+        let parts = name.split(".")
+        if parts.len() > 1 {
+            let tail = parts[parts.len() - 1].len() + 1
+            if tail < name.len() { stem = name.len() - tail }
+        }
+    }
+    field.select(0, stem)
+    field
+}
+
+priv fn begin_rename(mut s: State, desktop: bool, index: u64) {
+    if desktop {
+        if index == 0 || index >= s.desk.len() { return }
+        s.desk_renaming = index
+        s.desk_sel = index
+        s.rename = rename_field(s.desk[index].name.clone(), s.desk[index].is_dir)
+    } else {
+        if index >= s.entries.len() || current_path(s) == PC { return }
+        s.renaming = index
+        s.selected = index
+        s.rename = rename_field(s.entries[index].name.clone(), s.entries[index].is_dir)
+    }
+}
+
+priv fn apply_rename(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let name = s.rename.value.clone()
+    if s.renaming != NONE && s.renaming < s.entries.len() {
+        let from = s.entries[s.renaming].path.clone()
+        if name != s.entries[s.renaming].name {
+            let to = std.path.join(current_path(s), name)
+            if !valid_name(name) || !rename_to(from, to) { s.notice = "Nama tidak bisa dipakai: ${name}" }
+        }
+        s.renaming = NONE
+        reload(mut s)
+        refresh_desktop(mut s)
+    } else if s.desk_renaming != NONE && s.desk_renaming < s.desk.len() {
+        let from = s.desk[s.desk_renaming].path.clone()
+        let folder = std.path.parent(from) ?? s.home.clone()
+        // Label desktop menyembunyikan .lnk/.url; akhiran itu dipertahankan.
+        let low = lower(from)
+        let suffix = if low.ends_with(".lnk") { ".lnk" } else if low.ends_with(".url") { ".url" } else { "" }
+        if name != s.desk[s.desk_renaming].name {
+            if !valid_name(name) || !rename_to(from, std.path.join(folder, "${name}${suffix}")) {
+                s.notice = "Nama tidak bisa dipakai: ${name}"
+            }
+        }
+        s.desk_renaming = NONE
+        refresh_desktop(mut s)
+    }
+    s.images_dirty = true
+}
+
+/// Window tempat context menu dibuka.
+priv fn menu_owner(kind: MenuKind) -> Win {
+    match kind {
+        .FileItem | .FolderBlank | .Sort => .Files
+        .StartApp => .Flyout
+        .BarItem | .StartX => .Taskbar
+        _ => .Desktop
+    }
+}
+
+/// Folder tujuan perintah "Folder baru"/"Tempel"/"Terminal".
+priv fn context_folder(s: State, origin: Win) -> str {
+    if origin == .Files { current_path(s) }
+    else if s.menu.kind == .StartX { s.home.clone() }
+    else { std.path.join(s.home, "Desktop") }
+}
+
+/// (jalur, nama) item yang dikenai perintah: target menu, atau pilihan aktif.
+priv fn context_item(s: State, origin: Win) -> (str, str) {
+    let index = s.menu.index
+    if s.menu.kind == .DeskItem && index < s.desk.len() {
+        (s.desk[index].path.clone(), s.desk[index].name.clone())
+    } else if s.menu.kind == .FileItem && index < s.entries.len() {
+        (s.entries[index].path.clone(), s.entries[index].name.clone())
+    } else if s.menu.kind == .StartApp && index < s.apps.len() {
+        (s.apps[index].path.clone(), s.apps[index].name.clone())
+    } else if s.menu.kind == .Closed && origin == .Files && s.selected < s.entries.len() {
+        (s.entries[s.selected].path.clone(), s.entries[s.selected].name.clone())
+    } else if s.menu.kind == .Closed && origin == .Desktop && s.desk_sel < s.desk.len() {
+        (s.desk[s.desk_sel].path.clone(), s.desk[s.desk_sel].name.clone())
+    } else {
+        ("", "")
+    }
+}
+
+priv fn refresh_all(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.files_open { reload(mut s) }
+    refresh_desktop(mut s)
+    s.images_dirty = true
+}
+
+priv fn run_action(mut s: State, action: Action, origin: Win, mut cmds: ui.Cmds<Msg>) needs {
+    win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock
+} {
+    let kind = s.menu.kind
+    let index = s.menu.index
+    let (path, name) = context_item(s, origin)
+    let folder = context_folder(s, origin)
+    let on_desktop = origin == .Desktop
+    close_menu(mut s)
+    let real = !path.is_empty() && !path.starts_with("shell:") && !path.starts_with("ms-settings:") && path != PC
+    match action {
+        .Open => {
+            if kind == .DeskItem { open_desktop_item(mut s, index) }
+            else if kind == .FileItem { open_entry(mut s, index) }
+            else if kind == .StartApp { launch_app(mut s, index) }
+            else if kind == .BarItem { task_click(mut s, index) }
+            else if origin == .Desktop { open_desktop_item(mut s, s.desk_sel) }
+            else if origin == .Files { open_entry(mut s, s.selected) }
+        }
+        .OpenLocation => {
+            if !path.is_empty() {
+                let up = std.path.parent(path) ?? s.home.clone()
+                open_explorer(mut s, up)
+            }
+        }
+        .RunAdmin => { if !path.is_empty() && win32.action(19, path, "") { close_overlays(mut s) } }
+        .Cut => { if real && win32.action(20, path, "cut") { s.notice = "${name} dipotong." } }
+        .Copy => { if real && win32.action(20, path, "copy") { s.notice = "${name} disalin." } }
+        .Paste => {
+            if folder != PC {
+                if !win32.action(21, "", folder) { s.notice = "Tidak ada berkas di clipboard." }
+                refresh_all(mut s)
+            }
+        }
+        .Rename => {
+            if on_desktop { begin_rename(mut s, true, if kind == .DeskItem { index } else { s.desk_sel }) }
+            else { begin_rename(mut s, false, if kind == .FileItem { index } else { s.selected }) }
+        }
+        .Delete => { if real { let _ = win32.action(2, path, ""); refresh_all(mut s) } }
+        .Properties => {
+            if !path.is_empty() { let _ = win32.action(3, path, "") }
+            else if folder != PC { let _ = win32.action(3, folder, "") }
+        }
+        .CopyPath => { if real && win32.action(1, path, "") { s.notice = "Jalur disalin." } }
+        .Terminal => { if folder != PC { close_overlays(mut s); let _ = win32.action(24, folder, "") } }
+        .NewFolder => {
+            if folder != PC {
+                let made = make_folder(folder)
+                if made.is_empty() { s.notice = "Folder baru tidak bisa dibuat di sini." }
+                else {
+                    refresh_all(mut s)
+                    // Windows langsung masuk mode ganti nama setelah folder dibuat.
+                    if on_desktop {
+                        for i in 0..s.desk.len() { if s.desk[i].path == made { begin_rename(mut s, true, i) } }
+                    } else {
+                        for i in 0..s.entries.len() { if s.entries[i].path == made { begin_rename(mut s, false, i) } }
+                    }
+                }
+            }
+        }
+        .Refresh => refresh_all(mut s)
+        .SortName => resort(mut s, 0)
+        .SortDate => resort(mut s, 1)
+        .SortKind => resort(mut s, 2)
+        .SortSize => resort(mut s, 3)
+        .ToggleHidden => {
+            s.show_hidden = !s.show_hidden
+            if s.files_open { reload(mut s); s.images_dirty = true }
+        }
+        .Display => open_target(mut s, "ms-settings:display", "Pengaturan tampilan")
+        .Personalize => open_target(mut s, "ms-settings:personalization", "Personalisasi")
+        .PinStart => {
+            if kind == .StartApp && index < s.apps.len() {
+                if s.pinned.is_empty() {
+                    for i in pinned_tiles(s) { s.pinned.push(s.apps[i].name.clone()) }
+                }
+                s.pinned = toggled(s.pinned, s.apps[index].name)
+                save_lines("pinned.txt", s.pinned)
+                s.images_dirty = true
+            }
+        }
+        .PinBar => {
+            let target = if kind == .StartApp && index < s.apps.len() {
+                s.apps[index].name.clone()
+            } else if kind == .BarItem {
+                bar_app_name(s, index)
+            } else {
+                ""
+            }
+            if !target.is_empty() {
+                s.bar_pins = toggled(s.bar_pins, target)
+                save_lines("taskbar.txt", s.bar_pins)
+                s.images_dirty = true
+            }
+        }
+        .CloseWindows => {
+            let groups = task_groups(s)
+            if kind == .BarItem && index < groups.len() {
+                for handle in groups[index].handles { let _ = win32.close(handle) }
+            }
+        }
+        .NewWindow => {
+            let groups = task_groups(s)
+            if kind == .BarItem && index < groups.len() {
+                if groups[index].explorer { open_explorer(mut s, s.home.clone()) }
+                else if groups[index].pinned_app != NONE { launch_app(mut s, groups[index].pinned_app) }
+                else if !groups[index].exe.is_empty() { open_target(mut s, groups[index].exe.clone(), "Aplikasi") }
+            }
+        }
+        .ShowDesktop => { close_overlays(mut s); let _ = win32.action(17, "", "") }
+        .TaskManager => open_target(mut s, "taskmgr.exe", "Task Manager")
+        .Settings => open_target(mut s, "ms-settings:", "Pengaturan")
+        .Explorer => open_explorer(mut s, s.home.clone())
+        .Search => { if s.flyout != .Start { toggle_flyout(mut s, .Start) } }
+        .Apps => open_target(mut s, "ms-settings:appsfeatures", "Aplikasi terinstal")
+        .Power => open_target(mut s, "ms-settings:powersleep", "Daya")
+        .Devices => open_target(mut s, "devmgmt.msc", "Device Manager")
+        .Network => open_target(mut s, "ms-settings:network", "Jaringan")
+        .SystemInfo => open_target(mut s, "ms-settings:about", "Sistem")
+        .Run => open_target(mut s, "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}", "Run")
+        .Lock => { close_overlays(mut s); let _ = win32.action(8, "", "") }
+        .Sleep => { close_overlays(mut s); let _ = win32.action(9, "", "") }
+        .Restart => { let _ = win32.action(10, "", "") }
+        .Shutdown => { let _ = win32.action(11, "", "") }
+        .SignOut => { let _ = win32.action(12, "", "") }
+        .RestoreExplorer => {
+            if win32.start_explorer() { close_overlays(mut s); s.notice = "Explorer dinyalakan lagi." }
+            else { s.notice = "Explorer tidak berhasil dinyalakan dari sini." }
+        }
+        .Update => {
+            if win32.launch_update() { cmds.quit() }
+            else { s.notice = "Updater tidak ditemukan di folder Blood Shell." }
+        }
+        .Quit => {
+            // Jangan tinggalkan layar kosong: pastikan Explorer ada sebelum keluar.
+            if s.status.supported && !win32.explorer_running() { let _ = win32.start_explorer() }
+            cmds.quit()
+        }
+    }
+}
+
+priv fn bar_app_name(s: State, index: u64) -> str {
+    let groups = task_groups(s)
+    if index >= groups.len() || groups[index].explorer { return "" }
+    if groups[index].pinned_app != NONE { return s.apps[groups[index].pinned_app].name.clone() }
+    let stem = lower(exe_stem(groups[index].exe))
+    if stem.is_empty() { return "" }
+    for app in s.apps {
+        if lower(app.icon).contains(stem) || lower(app.name) == stem { return app.name.clone() }
+    }
+    ""
+}
+
+priv fn resort(mut s: State, key: u64) needs { std.sys.Fs } {
+    if s.sort_key == key { s.sort_desc = !s.sort_desc }
+    else { s.sort_key = key; s.sort_desc = false }
+    if s.files_open { reload(mut s) }
+}
+
+priv fn set_volume(mut s: State, level: i64) needs { win32.Win32Sys } {
+    if level == s.volume_sent { return }
+    s.volume_sent = level
+    s.status.volume = level
+    s.status.muted = false
+    let _ = win32.action(22, "${level}", "")
+}
+
+/// Field ganti nama ada di window lain daripada menunya: fokus diteruskan setelah giliran ini.
+priv fn focus_rename(mut s: State) {
+    if s.renaming != NONE { s.focus_win = .Some(Win.Files); s.focus_wait = 2 }
+    else if s.desk_renaming != NONE { s.focus_win = .Some(Win.Desktop); s.focus_wait = 2 }
 }
 
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
     win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock
 } {
+    if !(msg is .Tick) { s.images_dirty = true }
     match move msg {
-        .ToggleLauncher => { s.launcher = !s.launcher; if s.launcher { s.files = false } }
-        .ToggleFiles => { s.files = !s.files; if s.files { s.launcher = false } }
-        .ClosePanel => { s.launcher = false; s.files = false }
-        .Place(i) => {
-            if i < s.places.len() {
-                s.place = i
-                s.history = []
-                load_entries(mut s, s.places[i].path.clone())
+        .Tick => tick(mut s)
+        .Hotkey(code) => hotkey(mut s, code)
+        .Escape => escape(mut s)
+        .Toggle(which) => toggle_flyout(mut s, which)
+        .CloseFlyout => {
+            s.closed_flyout = s.flyout
+            s.closed_at = std.time.wall_ns()
+            close_overlays(mut s)
+        }
+        .CloseMenu => close_menu(mut s)
+        .FocusSearch => cmds.focus(ui.key("start").child("search"))
+        .FocusRename => {
+            if s.renaming != NONE { cmds.focus(rename_key_files(s.renaming)) }
+            if s.desk_renaming != NONE { cmds.focus(rename_key_desktop(s, s.desk_renaming)) }
+        }
+        .OpenMenu(win, request) => open_menu(mut s, win, request)
+        .Run(action) => {
+            run_action(mut s, action, menu_owner(s.menu.kind), mut cmds)
+            focus_rename(mut s)
+        }
+        .Do(win, action) => {
+            close_menu(mut s)
+            run_action(mut s, action, win, mut cmds)
+            focus_rename(mut s)
+        }
+        .DesktopSelect(i) => { close_overlays(mut s); s.desk_sel = i; s.desk_renaming = NONE }
+        .DesktopOpen(i) => open_desktop_item(mut s, i)
+        .DesktopBlank => { close_overlays(mut s); s.desk_sel = NONE; s.desk_renaming = NONE }
+        .DesktopClose => {
+            // Alt+F4 di desktop membuka pilihan daya, seperti Windows.
+            if s.flyout != .Start { toggle_flyout(mut s, .Start) }
+            s.power_menu = true
+        }
+        .TaskClick(i) => task_click(mut s, i)
+        .Activate(handle) => { close_overlays(mut s); let _ = win32.activate(handle) }
+        .CloseHwnd(handle) => { let _ = win32.close(handle) }
+        .Search(change) => {
+            let _ = s.query.apply_change(change)
+            s.hits = search_hits(s)
+        }
+        .LaunchApp(i) => launch_app(mut s, i)
+        .LaunchTop => {
+            let found = matching_apps(s, s.query.value, 1)
+            if !s.query.value.is_empty() && !found.is_empty() {
+                launch_app(mut s, found[0])
+            } else if !s.hits.is_empty() {
+                let path = s.hits[0].path.clone()
+                open_target(mut s, path, "Berkas")
             }
         }
-        .Select(i) => s.selected = i
-        .ToggleTheme => s.dark = !s.dark
-        .Refresh => refresh(mut s)
-        .Back => {
-            if s.history.len() > 0 {
-                let previous = s.history.pop() ?? s.home.clone()
-                load_entries(mut s, previous)
+        .OpenHit(i) => {
+            if i < s.hits.len() {
+                let path = s.hits[i].path.clone()
+                if s.hits[i].is_dir { open_explorer(mut s, path) }
+                else { open_target(mut s, path, "Berkas") }
             }
         }
+        .ToggleAllApps => s.all_apps = !s.all_apps
+        .TogglePower => s.power_menu = !s.power_menu
+        .OpenUri(uri) => open_target(mut s, uri, "Halaman")
+        .ToggleMute => { if win32.action(23, "", "") { s.status.muted = !s.status.muted } }
+        .VolumeStart(level) => { s.vol_drag = true; set_volume(mut s, level) }
+        .VolumeTo(level) => set_volume(mut s, level)
+        .VolumeEnd => s.vol_drag = false
+        .ToggleTheme => { s.dark = !s.dark; s.theme_locked = true }
+        .CalShift(step) => s.cal_shift = if step == 0 { 0 } else { s.cal_shift + step }
+        .OpenFolder(path) => open_explorer(mut s, path)
+        .CloseExplorer => {
+            s.files_open = false
+            s.tabs = []
+            s.tab = 0
+            s.entries = []
+            s.renaming = NONE
+        }
+        .Go(path) => { close_menu(mut s); navigate(mut s, path) }
+        .Select(i) => {
+            close_menu(mut s)
+            if s.renaming != i { s.renaming = NONE }
+            s.selected = i
+        }
+        .Open(i) => open_entry(mut s, i)
         .OpenSelected => open_entry(mut s, s.selected)
-        .LaunchApp(i) => {
-            if i < s.apps.len() {
-                if win32.open_path(s.apps[i].path) {
-                    s.launcher = false
-                    s.notice = ""
-                } else {
-                    s.notice = "${s.apps[i].name} tidak berhasil dibuka."
-                }
+        .SelectStep(step) => {
+            let count = s.entries.len()
+            if count > 0 {
+                let at = if s.selected < count { s.selected.to_i64() + step } else { 0 }
+                s.selected = if at < 0 { 0 } else if at.to_u64() >= count { count - 1 } else { at.to_u64() }
             }
         }
-        .Search(change) => { let _ = s.query.apply_change(change) }
-        .ToggleHidden => {
-            s.show_hidden = !s.show_hidden
-            load_entries(mut s, s.current_path.clone())
-        }
-        .Update => {
-            if win32.launch_update() {
-                cmds.quit()
-            } else {
-                s.notice = "Updater tidak ditemukan di folder Blood Shell."
+        .Back => go_back(mut s)
+        .Forward => go_forward(mut s)
+        .Up => go_up(mut s)
+        .NewTab => new_tab(mut s, s.home.clone())
+        .CloseTab(i) => close_tab(mut s, i)
+        .CloseCurrentTab => close_tab(mut s, s.tab)
+        .Tab(i) => {
+            if i < s.tabs.len() {
+                s.tab = i
+                s.filter = ui.TextField {}
+                reload(mut s)
             }
         }
-        .ActivateWindow(handle) => {
-            if !win32.activate(handle) { s.notice = "Jendela itu sudah tidak tersedia." }
-            refresh(mut s)
+        .SortBy(key) => resort(mut s, key)
+        .Filter(change) => {
+            let _ = s.filter.apply_change(change)
+            reload(mut s)
         }
-        .CloseWindow(handle) => {
-            let _ = win32.close(handle)
-            refresh(mut s)
-        }
-        .RestoreExplorer => {
-            if win32.start_explorer() {
-                s.notice = "Explorer dinyalakan lagi."
-            } else {
-                s.notice = "Explorer tidak berhasil dinyalakan dari sini."
-            }
-            refresh(mut s)
-        }
-        .ContextDesktop => { s.context_kind = 1 }
-        .ContextFile(i) => { s.context_kind = 2; s.context_index = i; s.selected = i }
-        .ContextApp(i) => { s.context_kind = 3; s.context_index = i }
-        .CloseContext => s.context_kind = 0
-        .ContextOpen => {
-            let kind = s.context_kind
-            let index = s.context_index
-            s.context_kind = 0
-            if kind == 2 { open_entry(mut s, index) }
-            if kind == 3 && index < s.apps.len() { let _ = win32.open_path(s.apps[index].path); s.launcher = false }
-            if kind == 1 { s.files = true; s.launcher = false }
-        }
-        .ContextExplorer => { s.context_kind = 0; let _ = win32.start_explorer() }
-        .RenameField(change) => { let _ = s.rename.apply_change(change) }
-        .RenameApply => {
-            if s.context_index < s.entries.len() && !s.rename.value.is_empty() {
-                let old = s.entries[s.context_index].path.clone()
-                let dest = std.path.join(s.current_path.clone(), s.rename.value.clone())
-                let _ = win32.action(7, old, dest)
-                s.rename = ui.TextField {}
-                s.context_kind = 0
-                load_entries(mut s, s.current_path.clone())
-            }
-        }
-        .PowerMenu => s.power_menu = !s.power_menu
-        .Panel(i) => { s.panel = if s.panel == i { 0 } else { i }; s.launcher = false; s.files = false }
-        .AllApps => s.all_apps = !s.all_apps
-        .PinApp => {
-            if s.context_index < s.apps.len() {
-                let name = s.apps[s.context_index].name.clone()
-                if s.pinned.contains(name) {
-                    let kept: Vec<str> = []
-                    for item in s.pinned { if item != name { kept.push(item.clone()) } }
-                    s.pinned = kept
-                } else { s.pinned.push(name) }
-            }
-            s.context_kind = 0
-            let _ = save_pins(s)
-        }
-        .FileAction(code) => {
-            s.context_kind = 0
-            if s.context_index < s.entries.len() {
-                let path = s.entries[s.context_index].path.clone()
-                if code == 20 { s.clip_path = path; s.clip_cut = false; s.notice = "Disalin." }
-                else if code == 21 { s.clip_path = path; s.clip_cut = true; s.notice = "Dipotong." }
-                else if code == 22 { let _ = win32.action(7, path, "${path} - salinan"); load_entries(mut s, s.current_path.clone()) }
-                else {
-                    let _ = win32.action(code, path, "")
-                    if code == 2 { load_entries(mut s, s.current_path.clone()) }
-                }
-            } else if code == 4 {
-                let _ = win32.action(4, s.current_path.clone(), "")
-                load_entries(mut s, s.current_path.clone())
-            }
-        }
-        .Paste => {
-            if !s.clip_path.is_empty() {
-                let _ = win32.action(if s.clip_cut { 6 } else { 5 }, s.clip_path.clone(), s.current_path.clone())
-                s.clip_path = ""; s.clip_cut = false
-                load_entries(mut s, s.current_path.clone())
-            }
-        }
-        .NewTab => { s.tabs.push(s.current_path.clone()) }
-        .Tab(i) => { if i < s.tabs.len() { load_entries(mut s, s.tabs[i].clone()) } }
-        .OpenUri(uri) => { let _ = win32.open_path(uri); s.panel = 0 }
-        .Power(code) => { let _ = win32.action(code, "", "") }
-        .Snap(code) => {
-            for w in s.windows { if w.active { let _ = win32.action(code, "${w.handle}", "") } }
-            refresh(mut s)
-        }
-        .Quit => cmds.quit()
+        .RenameEdit(change) => { let _ = s.rename.apply_change(change) }
+        .RenameApply => apply_rename(mut s)
     }
 }
 
-priv fn draw(s: State, mut v: ui.View<Msg>) {
-    let ink = if s.dark { ui.Color.srgb(238, 242, 240, 1.0) } else { ui.Color.srgb(24, 32, 30, 1.0) }
-    let muted = if s.dark { ui.Color.srgb(164, 176, 171, 1.0) } else { ui.Color.srgb(91, 105, 100, 1.0) }
-    let desktop = if s.dark { ui.Color.srgb(8, 32, 64, 1.0) } else { ui.Color.srgb(198, 220, 244, 1.0) }
-    let surface = if s.dark { ui.Color.srgb(32, 32, 32, 0.96) } else { ui.Color.srgb(250, 251, 249, 0.98) }
-    let raised = if s.dark { ui.Color.srgb(45, 45, 45, 1.0) } else { ui.Color.srgb(238, 243, 240, 1.0) }
-    let line = if s.dark { ui.Color.srgb(70, 70, 70, 1.0) } else { ui.Color.srgb(203, 214, 209, 1.0) }
-    let accent = ui.Color.srgb(0, 120, 215, 1.0)
-    let accent_soft = if s.dark { ui.Color.srgb(58, 58, 58, 1.0) } else { ui.Color.srgb(251, 226, 225, 1.0) }
+priv fn shell_decl(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let (sw, sh_h) = screen(s)
+    sh.window_with(.Desktop, "Blood Desktop", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: sw, h: sh_h },
+            initial_origin: .Some(ui.app.Point { x: 0.0, y: 0.0 }),
+            close: .Ask,
+        },
+    })
+    sh.on_close(.DesktopClose)
+    sh.window_with(.Taskbar, "Blood Taskbar", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: sw, h: TASKBAR_H },
+            origin: .Some(ui.app.Point { x: 0.0, y: sh_h - TASKBAR_H }),
+            focus: ui.PanelFocus.NoKey,
+            close: .Ask,
+            visible: !s.status.fullscreen,
+        },
+    })
+    let (fx, fy, fw, fh) = flyout_rect(s)
+    sh.window_with(.Flyout, "Blood Flyout", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: fw, h: fh },
+            origin: .Some(ui.app.Point { x: fx, y: fy }),
+            focus: ui.PanelFocus.Activating,
+            close: .Ask,
+            visible: s.flyout != .Closed,
+        },
+    })
+    sh.on_close(.CloseFlyout)
+    let (mw, mh) = menu_size(s)
+    sh.window_with(.Menu, "Blood Menu", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: mw, h: mh },
+            origin: .Some(ui.app.Point { x: s.menu.x, y: s.menu.y }),
+            focus: ui.PanelFocus.Activating,
+            close: .Ask,
+            visible: s.menu.kind != .Closed,
+        },
+    })
+    sh.on_close(.CloseMenu)
+    if s.files_open {
+        sh.window_with(.Files, "Penjelajah Berkas", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: least(1040.0, sw - 80.0), h: least(660.0, sh_h - 120.0) },
+                min: .Some(ui.Size { w: 720.0, h: 420.0 }),
+                close: .Ask,
+            },
+            // Tipe diturunkan dari field: `ui.tokens` tidak ada di manifest.
+            theme: if s.dark { .Dark } else { .Light },
+        })
+        sh.on_close(.CloseExplorer)
+    }
+    sh.every("clock", std.time.millis(500), .Tick)
+}
 
-    let root = v.style(ui.Style { bg: .Some(desktop), color: .Some(ink) })
-    let title = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
-    let heading = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-    let body = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let small = v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let panel = v.style(ui.Style {
-        bg: .Some(surface), color: .Some(ink), radius: 18.0, border_w: 1.0,
-        border: .Some(line), clip_children: true, shadow_blur: 28.0,
-        shadow_dy: 10.0, shadow_alpha: 0.28,
-    })
-    let bar = v.style(ui.Style {
-        bg: .Some(surface), color: .Some(ink), border_w: 1.0, border: .Some(line),
-        pad: ui.Insets.xy(14.0, 8.0),
-    })
-    let quiet = v.style(ui.Style {
-        bg: .Some(raised), hover_bg: .Some(accent_soft), pressed_bg: .Some(accent_soft),
-        color: .Some(ink), radius: 10.0, pad: ui.Insets.xy(12.0, 8.0),
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
-    })
-    let _primary = v.style(ui.Style {
-        bg: .Some(accent), hover_bg: .Some(ui.Color.srgb(188, 38, 42, 1.0)),
-        pressed_bg: .Some(ui.Color.srgb(164, 30, 36, 1.0)),
-        color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), radius: 10.0,
-        pad: ui.Insets.xy(14.0, 8.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
-    })
-    let desktop_icon = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)),
-        hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.16)),
-        color: .Some(ink), radius: 12.0, pad: ui.Insets.xy(8.0, 10.0),
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-    })
-
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.row("desktop", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets.all(22.0) }) { mut v =>
-            v.on_right_click(.ContextDesktop)
-            v.col("desktop-icons", ui.Box { w: .Fixed(104.0), gap: 8.0 }) { mut v =>
-                for item in 0..2u64 {
-                    let label = if item == 0 { "Recycle Bin" } else { "Berkas" }
-                    let glyph = if item == 0 { "♻" } else { "▭" }
-                    v.col_ix(item, ui.Box {
-                        h: .Fixed(82.0), align: .Center, justify: .Center, gap: 6.0, style: desktop_icon,
-                    }) { mut v =>
-                        v.on_click(if item == 0 { .OpenUri("shell:RecycleBinFolder") } else { .ToggleFiles })
-                        if item < s.desktop_images.len() {
-                            v.image("glyph", ui.Size { w: 40.0, h: 40.0 }, s.desktop_images[item])
-                        } else {
-                            v.icon("glyph", glyph, ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                                kind: ui.IconKind.Emoji, pt_size: 30.0,
-                                tint: ui.IconTint.Native { alpha: 1.0 },
-                            })
-                        }
-                        v.text("label", label, small)
-                    }
-                }
-            }
-
-            v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
-                if s.launcher {
-                    let found = filtered_apps(s)
-                    v.col("launcher", ui.Box {
-                        w: .Fixed(640.0), h: .Fixed(600.0), gap: 14.0, style: panel, pad: ui.Insets.all(32.0),
-                    }) { mut v =>
-                        v.row("launcher-head", ui.Box { align: .Center }) { mut v =>
-                            v.col("launcher-title", ui.Box { gap: 3.0 }) { mut v =>
-                                v.text("launcher-heading", "Disematkan", title)
-                                v.button_box("all-apps", if s.all_apps { "Disematkan  ›" } else { "Semua aplikasi  ›" }, .Hug, .Fixed(32.0), quiet, .AllApps)
-                            }
-                            v.space()
-                            
-                        }
-                        let search_id = v.scope_id().child("search")
-                        let search_style = v.style(ui.Style {
-                            bg: .Some(raised), color: .Some(ink), radius: 12.0,
-                            border_w: 1.0, border: .Some(line), pad: ui.Insets.xy(16.0, 10.0),
-                            focus_for: search_id, font: ui.Font.sized(15.0, ui.FACE_REGULAR),
-                        })
-                        v.text_field(
-                            "search", "Cari aplikasi, pengaturan, dan dokumen", s.query,
-                            ui.FieldSpec { h: .Fixed(48.0), style: search_style },
-                            search_changed,
-                        )
-                        v.scroll("app-grid", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-                            if found.is_empty() {
-                                v.text("no-apps", "Tidak ada aplikasi yang cocok.", small)
-                            }
-                            for row in 0..4u64 {
-                                if row * 6 >= found.len() { break }
-                                v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
-                                    for col in 0..6u64 {
-                                        let at = row * 6 + col
-                                        if at >= found.len() {
-                                            v.space()
-                                        } else {
-                                            let i = found[at]
-                                            v.col_ix(at, ui.Box {
-                                                w: .Fixed(92.0), h: .Fixed(88.0), align: .Center, justify: .Center,
-                                                gap: 8.0, pad: ui.Insets.all(8.0),
-                                                style: v.style(ui.Style {
-                                                    bg: .Some(surface), hover_bg: .Some(raised),
-                                                    radius: 6.0,
-                                                }),
-                                            }) { mut v =>
-                                                v.on_click(.LaunchApp(i))
-                                                v.on_right_click(.ContextApp(i))
-                                                if s.apps[i].image.is_none() {
-                                                    v.icon("app-icon", "⊞", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec {
-                                                        kind: ui.IconKind.Emoji, pt_size: 30.0,
-                                                        tint: ui.IconTint.Native { alpha: 1.0 },
-                                                    })
-                                                } else {
-                                                    v.image("app-icon", ui.Size { w: 34.0, h: 34.0 }, s.apps[i].image)
-                                                }
-                                                v.text("app-name", short_title(s.apps[i].name), body)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !s.notice.is_empty() {
-                            v.text("launcher-notice", s.notice, small)
-                        }
-                        v.text("recommended", "Disarankan", heading)
-                        v.text("recommended-sub", "Aplikasi dan berkas yang baru dipakai akan muncul di sini.", small)
-                        if s.power_menu {
-                            v.row("power-menu", ui.Box { justify: .End, gap: 6.0 }) { mut v =>
-                                v.button_box("lock", "Kunci", .Hug, .Fixed(34.0), quiet, .Power(8))
-                                v.button_box("sleep", "Tidur", .Hug, .Fixed(34.0), quiet, .Power(9))
-                                v.button_box("restart", "Mulai ulang", .Hug, .Fixed(34.0), quiet, .Power(10))
-                                v.button_box("power-off", "Matikan", .Hug, .Fixed(34.0), quiet, .Power(11))
-                            }
-                        }
-                        v.row("launcher-foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("user", "●  Rezal", heading)
-                            v.space()
-                            v.button_box("update", "Update", .Hug, .Fixed(36.0), quiet, .Update)
-                            v.button_box("shutdown", "Daya", .Hug, .Fixed(36.0), quiet, .PowerMenu)
-                            v.button_box("quit", "Keluar", .Hug, .Fixed(38.0), quiet, .Quit)
-                        }
-                    }
-                } else if s.files {
-                    v.col("files", ui.Box {
-                        w: .Fixed(980.0), h: .Fixed(600.0), style: panel,
-                    }) { mut v =>
-                        v.row("files-head", ui.Box {
-                            h: .Fixed(64.0), align: .Center, gap: 12.0,
-                            pad: ui.Insets.xy(20.0, 12.0),
-                        }) { mut v =>
-                            v.button_box("back", "Kembali", .Hug, .Fixed(38.0), quiet, .Back)
-                            v.col("files-title", ui.Box { gap: 2.0 }) { mut v =>
-                                v.text("files-heading", if s.place < s.places.len() { s.places[s.place].label } else { "Berkas" }, heading)
-                                v.text("files-path", "›  ${s.current_path}", small)
-                            }
-                            v.space()
-                            v.text("files-count", "${s.total_entries} item", small)
-                            v.button_box(
-                                "toggle-hidden",
-                                if s.show_hidden { "Sembunyikan sistem" } else { "Tampilkan sistem" },
-                                .Hug, .Fixed(38.0), quiet, .ToggleHidden,
-                            )
-                            v.button_box("files-close", "Tutup", .Hug, .Fixed(38.0), quiet, .ClosePanel)
-                        }
-                        v.row("command-bar", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
-                            v.button_box("cmd-new", "+", .Hug, .Fixed(34.0), quiet, .FileAction(4))
-                            v.button_box("cmd-copy", "Salin", .Hug, .Fixed(34.0), quiet, .FileAction(20))
-                            v.button_box("cmd-cut", "Potong", .Hug, .Fixed(34.0), quiet, .FileAction(21))
-                            v.button_box("cmd-paste", "Tempel", .Hug, .Fixed(34.0), quiet, .Paste)
-                            v.button_box("cmd-delete", "♻", .Hug, .Fixed(34.0), quiet, .FileAction(2))
-                            v.button_box("cmd-tab", "+", .Hug, .Fixed(34.0), quiet, .NewTab)
-                            for i in 0..s.tabs.len() {
-                                v.button_box("tab-${i}", "Tab ${i + 1}", .Hug, .Fixed(34.0), quiet, .Tab(i))
-                            }
-                        }
-                        v.row("files-body", ui.Box { h: .Fill }) { mut v =>
-                            v.col("places", ui.Box {
-                                w: .Fixed(196.0), h: .Fill, gap: 4.0,
-                                pad: ui.Insets.all(14.0),
-                                style: v.style(ui.Style { bg: .Some(raised) }),
-                            }) { mut v =>
-                                v.text("places-label", "Akses cepat", small)
-                                for i in 0..s.places.len() {
-                                    v.button_box(
-                                        "place-${i}", s.places[i].label, .Fill, .Fixed(42.0),
-                                        if i == s.place { v.style(ui.Style { bg: .Some(ui.Color.srgb(55,55,55,1.0)), color: .Some(ink), radius: 6.0, pad: ui.Insets.xy(12.0,8.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }) } else { quiet }, .Place(i),
-                                    )
-                                }
-                                v.space()
-                                
-                            }
-                            v.col("file-list-wrap", ui.Box {
-                                w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(14.0),
-                            }) { mut v =>
-                                v.row("columns", ui.Box { gap: 24.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
-                                    v.text("col-name", "Nama", small)
-                                    v.space()
-                                    v.text("col-kind", "Jenis", small)
-                                    v.text("col-size", "Ukuran", small)
-                                }
-                                v.scroll("file-list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
-                                    if s.entries.is_empty() {
-                                        v.text("empty", "Folder ini kosong atau tidak bisa dibaca.", small)
-                                    }
-for i in 0..s.entries.len() {
-                                        let row_style = v.style(ui.Style {
-                                            bg: .Some(if i == s.selected { ui.Color.srgb(55, 55, 55, 1.0) } else { surface }),
-                                            hover_bg: .Some(raised), radius: 10.0,
-                                            pad: ui.Insets.xy(12.0, 10.0),
-                                        })
-                                        v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, style: row_style }) { mut v =>
-                                            v.on_click(.Select(i))
-                                            v.on_right_click(.ContextFile(i))
-                                            if s.entries[i].image.is_none() {
-                                                v.icon("file-icon", if s.entries[i].is_dir { "▭" } else { "▭" }, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec {
-                                                    kind: ui.IconKind.Emoji, pt_size: 22.0,
-                                                    tint: ui.IconTint.Native { alpha: 1.0 },
-                                                })
-                                            } else {
-                                                v.image("file-icon", ui.Size { w: 26.0, h: 26.0 }, s.entries[i].image)
-                                            }
-                                            v.text("name", s.entries[i].name, body)
-                                            v.space()
-                                            v.text("meta", s.entries[i].meta, small)
-                                        }
-                                    }
-                                }
-                                v.row("selection", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                                    v.text(
-                                        "selected",
-                                        if s.selected < s.entries.len() {
-                                            "${s.total_entries} item"
-                                        } else { "Belum ada pilihan" },
-                                        small,
-                                    )
-                                    v.space()
-                                    if !s.notice.is_empty() {
-                                        v.text("notice", s.notice, small)
-                                    }
-                                    
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    v.space()
-                }
-            }
-        }
-
-        if s.panel != 0 {
-            v.row("panel-wrap", ui.Box { h: .Fill, align: .Center, justify: if s.panel == 4 { .Start } else { .End } }) { mut v =>
-                v.col("panel", ui.Box { w: .Fixed(440.0), h: .Fixed(660.0), gap: 10.0, pad: ui.Insets.all(24.0), style: panel }) { mut v =>
-                    v.text("panel-title", if s.panel == 1 { "Pengaturan cepat" } else if s.panel == 2 { "Notifikasi dan kalender" } else if s.panel == 3 { "Task View" } else { "Widgets" }, title)
-                    if s.panel == 1 {
-                        v.button_box("qs-wifi", "≋  Wi-Fi", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:network-wifi"))
-                        v.button_box("qs-bt", "Bluetooth", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:bluetooth"))
-                        v.button_box("qs-sound", "♪  Suara", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:sound"))
-                        v.button_box("qs-display", "☀  Layar dan kecerahan", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:display"))
-                        v.button_box("qs-clip", "Clipboard history", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:clipboard"))
-                        v.button_box("qs-emoji", "Emoji dan simbol", .Fill, .Fixed(44.0), quiet, .OpenUri("ms-settings:typing"))
-                        v.row("snap-row", ui.Box { gap: 6.0 }) { mut v =>
-                            v.button_box("snap-l", "Snap kiri", .Fill, .Fixed(38.0), quiet, .Snap(13))
-                            v.button_box("snap-r", "Snap kanan", .Fill, .Fixed(38.0), quiet, .Snap(14))
-                            v.button_box("snap-m", "Maksimalkan", .Fill, .Fixed(38.0), quiet, .Snap(15))
-                        }
-                    } else if s.panel == 2 {
-                        v.text("cal", "${s.status.date}   ${s.status.time}", heading)
-                        v.text("notif-empty", "Tidak ada notifikasi Blood Shell.", small)
-                        v.button_box("notif-settings", "Pengaturan notifikasi", .Fill, .Fixed(40.0), quiet, .OpenUri("ms-settings:notifications"))
-                    } else if s.panel == 3 {
-                        for i in 0..s.windows.len() {
-                            v.button_box("task-${i}", s.windows[i].title, .Fill, .Fixed(40.0), quiet, .ActivateWindow(s.windows[i].handle))
-                        }
-                        v.text("desktops", "Virtual desktop: Desktop 1 aktif. Desktop tambahan memakai Windows.", small)
-                        v.button_box("desktops-open", "Buka Task View Windows", .Fill, .Fixed(40.0), quiet, .OpenUri("ms-settings:multitasking"))
-                    } else {
-                        v.text("widget-clock", "${s.status.time}", title)
-                        v.text("widget-date", s.status.date, heading)
-                        v.text("widget-battery", if s.status.battery >= 0 { "Baterai ${s.status.battery}%" } else if s.status.ac { "Daya AC" } else { "Baterai tidak terbaca" }, body)
-                        v.button_box("widget-weather", "Cuaca\nLihat prakiraan hari ini", .Fill, .Fixed(96.0), quiet, .OpenUri("https://www.msn.com/weather"))
-                        v.button_box("widget-news", "Berita utama\nBuka MSN News", .Fill, .Fixed(96.0), quiet, .OpenUri("https://www.msn.com/news"))
-                    }
-                    v.button_box("panel-close", "Tutup", .Fill, .Fixed(38.0), quiet, .Panel(0))
-                }
-            }
-        }
-        if s.context_kind != 0 {
-            v.row("context-wrap", ui.Box { align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
-                v.col("context-menu", ui.Box { w: .Fixed(260.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel }) { mut v =>
-                    v.button_box("ctx-open", "Buka", .Fill, .Fixed(36.0), quiet, .ContextOpen)
-                    if s.context_kind == 2 {
-                        v.button_box("ctx-copy", "Salin", .Fill, .Fixed(36.0), quiet, .FileAction(20))
-                        v.button_box("ctx-cut", "Potong", .Fill, .Fixed(36.0), quiet, .FileAction(21))
-                        v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { h: .Fixed(38.0), style: quiet }, rename_changed)
-                        v.button_box("ctx-rename", "Ganti nama", .Fill, .Fixed(36.0), quiet, .RenameApply)
-                        v.button_box("ctx-path", "Salin jalur", .Fill, .Fixed(36.0), quiet, .FileAction(1))
-                        v.button_box("ctx-delete", "Hapus ke Recycle Bin", .Fill, .Fixed(36.0), quiet, .FileAction(2))
-                        v.button_box("ctx-props", "Properti", .Fill, .Fixed(36.0), quiet, .FileAction(3))
-                    }
-                    if s.context_kind == 3 {
-                        v.button_box("ctx-pin", "Sematkan / lepas sematan", .Fill, .Fixed(36.0), quiet, .PinApp)
-                    }
-                    if s.context_kind == 1 {
-                        v.button_box("ctx-newfolder", "Folder baru di Beranda", .Fill, .Fixed(36.0), quiet, .FileAction(4))
-                        v.button_box("ctx-recycle", "Recycle Bin", .Fill, .Fixed(36.0), quiet, .OpenUri("shell:RecycleBinFolder"))
-                        v.button_box("ctx-personal", "Personalisasi", .Fill, .Fixed(36.0), quiet, .OpenUri("ms-settings:personalization"))
-                    }
-                    v.button_box("ctx-explorer", "Buka Explorer Windows", .Fill, .Fixed(36.0), quiet, .ContextExplorer)
-                    v.button_box("ctx-theme", if s.dark { "Tema terang" } else { "Tema gelap" }, .Fill, .Fixed(36.0), quiet, .ToggleTheme)
-                    v.button_box("ctx-update", "Periksa update", .Fill, .Fixed(36.0), quiet, .Update)
-                    v.button_box("ctx-close", "Tutup menu", .Fill, .Fixed(36.0), quiet, .CloseContext)
-                }
-            }
-        }
-        v.row("taskbar", ui.Box { h: .Fixed(52.0), align: .Center, gap: 6.0, style: bar }) { mut v =>
-            v.button_box("task-widgets", "☀  Cuaca", .Fixed(120.0), .Fixed(40.0), quiet, .Panel(4))
-            v.space()
-            v.button_box("launcher-button", "⊞", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleLauncher)
-            v.button_box("task-search", "Cari", .Fixed(150.0), .Fixed(36.0), quiet, .ToggleLauncher)
-            v.button_box("task-files", "▭", .Fixed(44.0), .Fixed(42.0), quiet, .ToggleFiles)
-            v.button_box("task-view", "▦", .Fixed(44.0), .Fixed(42.0), quiet, .Panel(3))
-            let shown_windows = if s.windows.len() > 8 { 8 } else { s.windows.len() }
-            for i in 0..shown_windows {
-                v.button_box(
-                    "window-${i}", "⊞", .Fixed(44.0), .Fixed(42.0),
-                    if s.windows[i].active { v.style(ui.Style { bg: .Some(raised), color: .Some(ink), radius: 6.0, border_w: 2.0, border: .Some(accent) }) } else { quiet },
-                    .ActivateWindow(s.windows[i].handle),
-                )
-            }
-            v.space()
-            v.text(
-                "status",
-                if s.status.supported {
-                    if s.status.battery >= 0 {
-                        "Baterai ${s.status.battery}%${if s.status.ac { " · AC" } else { "" }}   ${s.status.date}   ${s.status.time}"
-                    } else if s.status.ac {
-                        "▭  ♪  ≋   ${s.status.time}\n${s.status.date}"
-                    } else {
-                        "${s.status.date}   ${s.status.time}"
-                    }
-                } else {
-                    "Mode pratinjau"
-                },
-                body,
-            )
-        }
+priv fn draw_window(win: Win, s: State, mut v: ui.View<Msg>) {
+    match win {
+        .Desktop => draw_desktop(s, mut v)
+        .Taskbar => draw_taskbar(s, mut v)
+        .Flyout => draw_flyout(s, mut v)
+        .Menu => draw_menu(s, mut v)
+        .Files => draw_explorer(s, mut v)
     }
 }
 
-priv fn shell_decl(_s: State, mut sh: ui.app.Shell<Win, Msg>) {
-    sh.window(.Main, "Blood Shell", 1366.0, 768.0)
-    sh.on_close(.Quit)
-    sh.every("refresh", std.time.seconds(1), .Refresh)
+priv fn post(mut s: State, mut runner: ui.app.Runner<Win, Msg>, win: Win, move msg: Msg) needs {
+    win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock, ui.WindowHost
+} {
+    let _ = runner.send(mut s, win, move msg, { mut s, move msg, mut cmds =>
+        handle(mut s, move msg, mut cmds)
+    })
 }
 
-priv fn draw_window(_win: Win, s: State, mut v: ui.View<Msg>) {
-    draw(s, mut v)
+priv fn attach_roles(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs { win32.Win32Sys } {
+    if !s.status.supported { return }
+    if !s.role_desk && runner.is_open(.Desktop) { s.role_desk = win32.set_role("Blood Desktop", win32.ROLE_DESKTOP) }
+    if !s.role_bar && runner.is_open(.Taskbar) { s.role_bar = win32.set_role("Blood Taskbar", win32.ROLE_TASKBAR) }
+    if !s.role_fly && runner.is_open(.Flyout) { s.role_fly = win32.set_role("Blood Flyout", win32.ROLE_FLYOUT) }
+    if !s.role_menu && runner.is_open(.Menu) { s.role_menu = win32.set_role("Blood Menu", win32.ROLE_FLYOUT) }
+    if !runner.is_open(.Files) { s.files_role = false }
+    else if !s.files_role { s.files_role = win32.set_role("Penjelajah Berkas", win32.ROLE_EXPLORER) }
+}
+
+/// Acrylic DWM asli (Windows 11 22H2+). Di tempat lain `set_glass` menolak dan
+/// permukaan digambar solid.
+priv fn apply_glass(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if s.glass_for == .Some(s.dark) { return }
+    if !(runner.is_open(.Taskbar) && runner.is_open(.Flyout) && runner.is_open(.Menu)) { return }
+    let knobs = ui.GlassKnobs {
+        glass_opacity: 1.0, frost_opacity: 1.0, tint_alpha: 0.6, corner_radius: 8.0,
+        tint_rgb: if s.dark { 0x202020u32 } else { 0xF3F3F3u32 },
+        style: ui.GlassStyle.Regular,
+        appearance: if s.dark { ui.GlassAppearance.Dark } else { ui.GlassAppearance.Light },
+    }
+    let bar = false
+    let fly = false
+    let menu = false
+    let _ = runner.with_window(.Taskbar, { mut sh => bar = sh.set_glass(knobs) })
+    let _ = runner.with_window(.Flyout, { mut sh => fly = sh.set_glass(knobs) })
+    let _ = runner.with_window(.Menu, { mut sh => menu = sh.set_glass(knobs) })
+    s.glass_bar = bar
+    s.glass_fly = fly
+    s.glass_menu = menu
+    s.glass_for = .Some(s.dark)
+    runner.invalidate_all()
+}
+
+priv fn after_turn(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
+    win32.Win32Sys, std.sys.Env, std.sys.Fs, std.sys.Clock, ui.WindowHost
+} {
+    // Hotkey dari thread bridge diteruskan segera, bukan menunggu timer.
+    for _ in 0..8u64 {
+        let event = win32.poll_event()
+        if event == 0 { break }
+        post(mut s, mut runner, .Taskbar, .Hotkey(event))
+    }
+    attach_roles(mut s, mut runner)
+    apply_glass(mut s, mut runner)
+
+    if s.focus_win is .Some(target) {
+        if s.focus_wait > 0 {
+            s.focus_wait -= 1
+            runner.wake_now()
+        } else if runner.is_open(target) {
+            s.focus_win = .None
+            if target == .Flyout {
+                let _ = win32.focus_window("Blood Flyout")
+                if s.flyout == .Start { post(mut s, mut runner, .Flyout, .FocusSearch) }
+            } else if target == .Files {
+                let _ = win32.focus_window("Penjelajah Berkas")
+            } else if target == .Menu {
+                let _ = win32.focus_window("Blood Menu")
+            } else {
+                let _ = win32.focus_window("Blood Desktop")
+            }
+            if (target == .Files && s.renaming != NONE) || (target == .Desktop && s.desk_renaming != NONE) {
+                post(mut s, mut runner, target, .FocusRename)
+            }
+        }
+    }
+
+    // Flyout dan menu menutup sendiri saat fokus pindah ke tempat lain.
+    if s.menu.kind != .Closed {
+        if runner.window(.Menu) is .Some(info) {
+            if info.focused { s.menu_focused = true }
+            else if s.menu_focused { post(mut s, mut runner, .Menu, .CloseMenu) }
+        }
+    } else if s.flyout != .Closed && s.focus_win is .None {
+        if runner.window(.Flyout) is .Some(info) {
+            if info.focused { s.flyout_focused = true }
+            else if s.flyout_focused { post(mut s, mut runner, .Flyout, .CloseFlyout) }
+        }
+    }
+
+    if s.images_dirty {
+        s.images_dirty = sync_images(mut s, mut runner)
+        if s.images_dirty { runner.wake_now() }
+    }
 }
 
 priv fn watchdog_path() -> str needs { std.sys.Process } {
-    let own_path = try { std.sys.Process.self_path()? } catch {
-        std.sys.IoError { .. } => return ""
-    }
-    let parent = std.path.parent(own_path) ?? "."
+    let dir = exe_dir()
+    if dir.is_empty() { return "" }
     let name = if std.os.target() is .Windows {
         "blood-shell-watchdog.exe"
     } else {
         "blood-shell-watchdog"
     }
-    std.path.join(parent, name)
+    std.path.join(dir, name)
 }
 
 priv fn cli() -> Option<u8> needs {
@@ -854,40 +1091,6 @@ priv fn cli() -> Option<u8> needs {
     .None
 }
 
-priv fn upload_icons(mut s: State, mut runner: ui.app.Runner<Win, Msg>) needs {
-    win32.Win32Sys, ui.WindowHost
-} {
-    if !s.icons_dirty { return }
-    let uploaded = runner.with_window(.Main, { mut sh =>
-        for i in 0..s.apps.len() {
-            if s.apps[i].image.is_none() {
-                let px = win32.icon_rgba(s.apps[i].icon)
-                if px.len() == 48 * 48 * 4 {
-                    s.apps[i].image = sh.upload_image(px.view_of(), 48, 48)
-                }
-            }
-        }
-        if s.desktop_images.is_empty() {
-            for path in ["C:\\Windows\\System32\\shell32.dll", s.home.clone()] {
-                let px = win32.icon_rgba(path)
-                if px.len() == 48 * 48 * 4 {
-                    s.desktop_images.push(sh.upload_image(px.view_of(), 48, 48))
-                }
-            }
-        }
-        for i in 0..s.entries.len() {
-            if s.entries[i].image.is_none() {
-                let px = win32.icon_rgba(s.entries[i].icon)
-                if px.len() == 48 * 48 * 4 {
-                    s.entries[i].image = sh.upload_image(px.view_of(), 48, 48)
-                }
-            }
-        }
-    })
-    if uploaded { s.icons_dirty = false }
-    if !s.acrylic_done { s.acrylic_done = win32.action(30, "", "") }
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, win32.Win32Sys } {
         if cli() is .Some(code) { return code }
@@ -895,30 +1098,31 @@ pub fn main() -> u8 {
         let runner = ui.app.Runner.open<Win, Msg>()
         defer runner.close()
         runner.set_quit_policy(.Explicit)
+        runner.set_idle_wait_ms(30)
         while runner.next(
             mut state,
             shell_decl,
             draw_window,
             { mut s, move msg, mut cmds => { handle(mut s, move msg, mut cmds) } },
         ) {
-            upload_icons(mut state, mut runner)
+            after_turn(mut state, mut runner)
         }
         win32.stop()
         0
     }
 }
 
-test "launcher button opens the launcher" {
+test "start button opens the start menu" {
     let s = State {}
-    let w = ui.Scene.open<Msg>(1024, 1366.0, 768.0)
+    let w = ui.Scene.open<Msg>(1024, 1366.0, 48.0)
     let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let launcher = ui.key("root").child("taskbar").child("launcher-button")
-    w.input_with(mut s, .Activate { id: launcher }, draw, |mut s, move msg, move cmds| {
-        if msg is .ToggleLauncher { s.launcher = true; s.files = false }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_taskbar)
+    let start = ui.key("taskbar").child("bar").child("center-wrap").child("center").child("start")
+    w.input_with(mut s, .Activate { id: start }, draw_taskbar, |mut s, move msg, move cmds| {
+        if msg is .Toggle(which) { s.flyout = which }
         move cmds
     })
-    assert s.launcher && !s.files
+    assert s.flyout == .Start
 }
 
 test "formats file sizes without decimals" {
@@ -931,4 +1135,16 @@ test "strips shortcut extension and rejects uninstallers" {
     assert strip_ext("Visual Studio Code.lnk") == "Visual Studio Code"
     assert app_wanted("Visual Studio Code")
     assert !app_wanted("Uninstall Visual Studio Code")
+}
+
+test "converts days to calendar dates both ways" {
+    assert days_from_civil(1970, 1, 1) == 0
+    let (year, month, day) = civil_from_days(days_from_civil(2026, 12, 31))
+    assert year == 2026 && month == 12 && day == 31
+}
+
+test "keeps flyouts above the taskbar" {
+    let s = State { flyout: .Quick }
+    let (x, y, w, h) = flyout_rect(s)
+    assert x + w <= 1366.0 && y + h <= 768.0 - TASKBAR_H
 }

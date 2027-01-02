@@ -1,0 +1,89 @@
+/// Warna, font, dan style bersama. Semua permukaan memakai ui.Style native.
+namespace blood_shell
+
+pub struct Palette {
+    text: ui.Color
+    text2: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    /// Latar solid window (Explorer).
+    base: ui.Color
+    /// Area isi di atas latar.
+    layer: ui.Color
+    /// Kartu / kotak input.
+    card: ui.Color
+    stroke: ui.Color
+    hover: ui.Color
+    pressed: ui.Color
+    selected: ui.Color
+    /// Tint di atas acrylic DWM (tembus pandang).
+    glass: ui.Color
+    /// Pengganti bila acrylic tidak tersedia (Windows 10, Linux, RDP).
+    solid: ui.Color
+}
+
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+priv fn rgba(r: u8, g: u8, b: u8, a: f32) -> ui.Color { ui.Color.srgb(r, g, b, a) }
+priv fn none_color() -> ui.Color { ui.Color.srgb(255, 255, 255, 0.0) }
+
+priv fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            text: rgb(255, 255, 255), text2: rgb(197, 197, 197),
+            accent: rgb(96, 205, 255), on_accent: rgb(0, 0, 0),
+            base: rgb(32, 32, 32), layer: rgb(39, 39, 39), card: rgb(45, 45, 45),
+            stroke: rgba(255, 255, 255, 0.09), hover: rgba(255, 255, 255, 0.07),
+            pressed: rgba(255, 255, 255, 0.04), selected: rgba(255, 255, 255, 0.10),
+            glass: rgba(32, 32, 32, 0.68), solid: rgb(36, 36, 36),
+        }
+    } else {
+        Palette {
+            text: rgb(27, 27, 27), text2: rgb(93, 93, 93),
+            accent: rgb(0, 95, 184), on_accent: rgb(255, 255, 255),
+            base: rgb(243, 243, 243), layer: rgb(249, 249, 249), card: rgb(255, 255, 255),
+            stroke: rgba(0, 0, 0, 0.09), hover: rgba(0, 0, 0, 0.05),
+            pressed: rgba(0, 0, 0, 0.03), selected: rgba(0, 0, 0, 0.07),
+            glass: rgba(243, 243, 243, 0.72), solid: rgb(240, 240, 240),
+        }
+    }
+}
+
+priv fn text_style(mut v: ui.View<Msg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+}
+
+priv fn centered_style(mut v: ui.View<Msg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(size, face, ui.TextAlign.Center) })
+}
+
+/// Tombol datar ala Windows 11: transparan, hover halus, radius 4.
+priv fn flat_style(mut v: ui.View<Msg>, p: Palette, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(none_color()), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed),
+        color: .Some(p.text), radius, pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+}
+
+priv fn card_style(mut v: ui.View<Msg>, p: Palette, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.card), hover_bg: .Some(p.selected), pressed_bg: .Some(p.pressed),
+        color: .Some(p.text), radius, border_w: 1.0, border: .Some(p.stroke),
+        pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+}
+
+/// Latar root window panel. Alpha < 1 hanya bila DWM acrylic benar-benar aktif.
+priv fn surface_style(mut v: ui.View<Msg>, p: Palette, acrylic: bool, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if acrylic { p.glass } else { p.solid }), color: .Some(p.text),
+        radius, border_w: 1.0, border: .Some(p.stroke), clip_children: true,
+    })
+}
+
+/// Potong teks panjang dengan elipsis tanpa memotong di tengah karakter.
+priv fn elide(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let at = text.floor_char_boundary(if max > 1 { max - 1 } else { 0 })
+    "${text[0..at]}…"
+}

@@ -1,0 +1,350 @@
+/// Model Penjelajah Berkas: daftar isi, urutan, navigasi, tab, dan operasi berkas.
+namespace blood_shell
+
+/// Jalur semu untuk daftar drive.
+const PC: str = "::pc"
+
+pub struct FileEntry {
+    name: str = ""
+    path: str = ""
+    /// Sumber ikon: "@folder", "@file", "@drive", atau jalur untuk shell Windows.
+    icon: str = ""
+    kind: str = ""
+    size_text: str = ""
+    modified_text: str = ""
+    order: str = ""
+    size: u64 = 0
+    mtime: i64 = 0
+    is_dir: bool = false
+}
+
+pub struct FolderTab {
+    path: str = ""
+    back: Vec<str> = []
+    forward: Vec<str> = []
+}
+
+priv fn format_size(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes} B" }
+    if bytes < 1024 * 1024 { return "${bytes / 1024} KB" }
+    if bytes < 1024 * 1024 * 1024 { return "${bytes / (1024 * 1024)} MB" }
+    "${bytes / (1024 * 1024 * 1024)} GB"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// (tahun, bulan 1..12, hari 1..31) dari hari sejak 1970-01-01.
+priv fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    (year, month, day)
+}
+
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// "31/12/2026 13.44" dalam zona waktu lokal.
+priv fn format_time(ns: i64, bias: i64) -> str {
+    if ns <= 0 { return "" }
+    let seconds = ns / 1000000000 - bias * 60
+    if seconds < 0 { return "" }
+    let (year, month, day) = civil_from_days(seconds / 86400)
+    let rest = seconds % 86400
+    "${two(day)}/${two(month)}/${year} ${two(rest / 3600)}.${two((rest % 3600) / 60)}"
+}
+
+priv fn extension(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 || (parts.len() == 2 && parts[0].is_empty()) { return "" }
+    lower(parts[parts.len() - 1])
+}
+
+priv fn kind_of(name: str, is_dir: bool) -> str {
+    if is_dir { return "Folder file" }
+    let e = extension(name)
+    if e.is_empty() { return "File" }
+    if e == "txt" || e == "log" || e == "md" { return "Dokumen teks" }
+    if e == "jpg" || e == "jpeg" || e == "png" || e == "gif" || e == "webp" || e == "bmp" { return "Gambar ${e}" }
+    if e == "mp4" || e == "mkv" || e == "mov" || e == "avi" { return "Video ${e}" }
+    if e == "mp3" || e == "wav" || e == "flac" || e == "m4a" { return "Audio ${e}" }
+    if e == "exe" || e == "msi" { return "Aplikasi" }
+    if e == "lnk" { return "Pintasan" }
+    if e == "zip" || e == "rar" || e == "7z" { return "Arsip ${e}" }
+    if e == "pdf" { return "Dokumen PDF" }
+    "File ${e}"
+}
+
+priv fn icon_for(name: str, path: str, is_dir: bool) -> str {
+    if is_dir { return "@folder" }
+    if std.os.target() is .Windows { path.clone() } else { "@file" }
+}
+
+/// Folder selalu di atas; kolom 0 nama, 1 tanggal, 2 jenis, 3 ukuran.
+priv fn entry_before(a: FileEntry, b: FileEntry, key: u64, descending: bool) -> bool {
+    if a.is_dir != b.is_dir { return a.is_dir }
+    let less = if key == 1 && a.mtime != b.mtime {
+        a.mtime < b.mtime
+    } else if key == 2 && a.kind != b.kind {
+        a.kind < b.kind
+    } else if key == 3 && a.size != b.size {
+        a.size < b.size
+    } else {
+        a.order < b.order
+    }
+    if a.order == b.order { return false }
+    if descending { !less } else { less }
+}
+
+priv fn sort_entries(mut entries: Vec<FileEntry>, key: u64, descending: bool) {
+    let i: u64 = 1
+    while i < entries.len() {
+        let at = i
+        while at > 0 && entry_before(entries[at], entries[at - 1], key, descending) {
+            entries.swap(at, at - 1)
+            at -= 1
+        }
+        i += 1
+    }
+}
+
+priv fn read_folder(path: str, show_hidden: bool, bias: i64, query: str) -> Option<Vec<FileEntry>> needs { std.sys.Fs } {
+    let listed = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let needle = lower(query)
+    let out: Vec<FileEntry> = []
+    for entry in listed {
+        if !show_hidden && (entry.hidden || entry.name.starts_with(".") || lower(entry.name) == "desktop.ini") { continue }
+        if !needle.is_empty() && !lower(entry.name).contains(needle) { continue }
+        if out.len() >= MAX_ENTRIES { break }
+        let full = std.path.join(path, entry.name)
+        let is_dir = entry.kind is .Dir
+        let size: u64 = 0
+        let mtime: i64 = 0
+        try {
+            let info = std.sys.Fs.stat(full)?
+            size = info.len
+            mtime = info.modified.ns
+        } catch {
+            std.sys.IoError { .. } => { size = 0; mtime = 0 }
+        }
+        out.push(FileEntry {
+            name: entry.name.clone(),
+            path: full.clone(),
+            icon: icon_for(entry.name, full, is_dir),
+            kind: kind_of(entry.name, is_dir),
+            size_text: if is_dir { "" } else { format_size(size) },
+            modified_text: format_time(mtime, bias),
+            order: lower(entry.name),
+            size,
+            mtime,
+            is_dir,
+        })
+    }
+    .Some(out)
+}
+
+priv fn drive_entries() -> Vec<FileEntry> needs { std.sys.Fs } {
+    let out: Vec<FileEntry> = []
+    let roots: Vec<str> = []
+    if std.os.target() is .Windows {
+        let letters = "CDEFGHIJKLMNOPQRSTUVWXYZAB"
+        for i in 0..letters.len() {
+            let root = "${letters[i..i + 1]}:\\"
+            let there = try { std.sys.Fs.exists(root)? } catch { std.sys.IoError { .. } => false }
+            if there { roots.push(root) }
+        }
+    } else {
+        roots.push("/")
+    }
+    for root in roots {
+        out.push(FileEntry {
+            name: if root == "/" { "Sistem berkas" } else { "Disk Lokal (${root[0..2]})" },
+            path: root.clone(), icon: "@drive", kind: "Drive", order: lower(root), is_dir: true,
+        })
+    }
+    out
+}
+
+priv fn current_path(s: State) -> str {
+    if s.tab < s.tabs.len() { s.tabs[s.tab].path.clone() } else { s.home.clone() }
+}
+
+priv fn folder_title(s: State, path: str) -> str {
+    if path == PC { return "PC Ini" }
+    if path == s.home { return "Beranda" }
+    let sep = if std.os.target() is .Windows { "\\" } else { "/" }
+    let parts = path.split(sep)
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].is_empty() { return parts[i].clone() }
+    }
+    path.clone()
+}
+
+/// Muat ulang tab aktif tanpa mengubah riwayat.
+priv fn reload(mut s: State) needs { std.sys.Fs } {
+    let path = current_path(s)
+    s.renaming = NONE
+    s.selected = NONE
+    if path == PC {
+        s.entries = drive_entries()
+        return
+    }
+    let listed = read_folder(path, s.show_hidden, s.status.bias, s.filter.value)
+    if listed is .None {
+        s.entries = []
+        s.notice = "Folder tidak bisa dibuka: ${path}"
+        return
+    }
+    s.entries = listed ?? []
+    s.notice = if s.entries.len() >= MAX_ENTRIES { "Hanya ${MAX_ENTRIES} item pertama ditampilkan" } else { "" }
+    sort_entries(mut s.entries, s.sort_key, s.sort_desc)
+}
+
+priv fn navigate(mut s: State, path: str) needs { std.sys.Fs } {
+    if s.tab >= s.tabs.len() {
+        s.tabs.push(FolderTab { path: path.clone() })
+        s.tab = s.tabs.len() - 1
+    } else if s.tabs[s.tab].path != path {
+        let old = s.tabs[s.tab].path.clone()
+        s.tabs[s.tab].back.push(old)
+        s.tabs[s.tab].forward = []
+        s.tabs[s.tab].path = path.clone()
+    }
+    s.filter = ui.TextField {}
+    reload(mut s)
+}
+
+priv fn go_back(mut s: State) needs { std.sys.Fs } {
+    if s.tab >= s.tabs.len() || s.tabs[s.tab].back.is_empty() { return }
+    let previous = s.tabs[s.tab].back.pop() ?? s.home.clone()
+    let old = s.tabs[s.tab].path.clone()
+    s.tabs[s.tab].forward.push(old)
+    s.tabs[s.tab].path = previous
+    reload(mut s)
+}
+
+priv fn go_forward(mut s: State) needs { std.sys.Fs } {
+    if s.tab >= s.tabs.len() || s.tabs[s.tab].forward.is_empty() { return }
+    let next = s.tabs[s.tab].forward.pop() ?? s.home.clone()
+    let old = s.tabs[s.tab].path.clone()
+    s.tabs[s.tab].back.push(old)
+    s.tabs[s.tab].path = next
+    reload(mut s)
+}
+
+priv fn parent_of(path: str) -> str {
+    if path == PC { return PC }
+    let up = std.path.parent(path) ?? PC
+    if up.is_empty() || up == path { return PC }
+    // "C:" berarti folder kerja di drive itu, bukan akar drive.
+    if up.len() == 2 && up.ends_with(":") { "${up}\\" } else { up.clone() }
+}
+
+priv fn go_up(mut s: State) needs { std.sys.Fs } {
+    let path = current_path(s)
+    if path != PC { navigate(mut s, parent_of(path)) }
+}
+
+/// Remah roti: (label, jalur) dari akar sampai folder aktif.
+priv fn crumbs(s: State) -> Vec<(str, str)> {
+    let path = current_path(s)
+    let out: Vec<(str, str)> = []
+    if path == PC {
+        out.push(("PC Ini", PC.clone()))
+        return out
+    }
+    let windows = std.os.target() is .Windows
+    let sep = if windows { "\\" } else { "/" }
+    let built = if windows { "" } else { "/" }
+    out.push(("PC Ini", PC.clone()))
+    for part in path.split(sep) {
+        if part.is_empty() { continue }
+        built = if built.is_empty() { "${part}\\" } else { std.path.join(built, part) }
+        out.push((part.clone(), built.clone()))
+    }
+    out
+}
+
+priv fn new_tab(mut s: State, path: str) needs { std.sys.Fs } {
+    if s.tabs.len() >= 8 { return }
+    s.tabs.push(FolderTab { path: path.clone() })
+    s.tab = s.tabs.len() - 1
+    reload(mut s)
+}
+
+priv fn close_tab(mut s: State, index: u64) needs { std.sys.Fs } {
+    if index >= s.tabs.len() { return }
+    let kept: Vec<FolderTab> = []
+    for i in 0..s.tabs.len() {
+        if i != index {
+            kept.push(FolderTab { path: s.tabs[i].path.clone(), back: s.tabs[i].back.clone(), forward: s.tabs[i].forward.clone() })
+        }
+    }
+    s.tabs = kept
+    if s.tabs.is_empty() {
+        s.files_open = false
+        return
+    }
+    if s.tab > index { s.tab -= 1 }
+    if s.tab >= s.tabs.len() { s.tab = s.tabs.len() - 1 }
+    reload(mut s)
+}
+
+priv fn free_name(folder: str, stem: str) -> str needs { std.sys.Fs } {
+    let name = std.path.join(folder, stem)
+    let n: u64 = 2
+    while n < 1000 {
+        let taken = try { std.sys.Fs.exists(name)? } catch { std.sys.IoError { .. } => false }
+        if !taken { break }
+        name = std.path.join(folder, "${stem} (${n})")
+        n += 1
+    }
+    name
+}
+
+/// Mengembalikan nama folder baru, atau "" bila gagal.
+priv fn make_folder(folder: str) -> str needs { std.sys.Fs } {
+    let target = free_name(folder, "Folder baru")
+    try {
+        std.sys.Fs.make_dir_all(target)?
+        target
+    } catch {
+        std.sys.IoError { .. } => return ""
+    }
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    for bad in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] {
+        if name.contains(bad) { return false }
+    }
+    true
+}
+
+priv fn rename_to(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let taken = try { std.sys.Fs.exists(to)? } catch { std.sys.IoError { .. } => true }
+    if taken && lower(from) != lower(to) { return false }
+    try {
+        std.sys.Fs.rename(from, to)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

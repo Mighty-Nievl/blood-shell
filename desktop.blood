@@ -1,0 +1,124 @@
+/// Desktop: wallpaper penuh, ikon dari folder Desktop asli dalam grid kolom-dulu,
+/// klik untuk memilih, klik ganda untuk membuka, klik kanan untuk context menu.
+namespace blood_shell
+
+const CELL_W: f32 = 84.0
+const CELL_H: f32 = 100.0
+
+priv fn desk_rows(s: State) -> u64 {
+    let (_sw, sh) = screen(s)
+    let rows = ((sh - TASKBAR_H - 8.0) / (CELL_H + 4.0)).to_u64()
+    if rows == 0 { 1 } else { rows }
+}
+
+priv fn rename_key_desktop(s: State, index: u64) -> ui.Id {
+    ui.key("desktop").child("icons").child("column-${index / desk_rows(s)}").child("cell-${index}").child("rename")
+}
+
+priv fn draw_desktop(s: State, mut v: ui.View<Msg>) {
+    let (sw, sh) = screen(s)
+    let p = palette(s.dark)
+    let back = v.style(ui.Style { bg: .Some(if s.dark { rgb(8, 24, 48) } else { rgb(190, 214, 240) }) })
+    v.key(.F { n: 2 }, ui.Mods {}, .Do(.Desktop, .Rename))
+    v.key(.F { n: 5 }, ui.Mods {}, .Do(.Desktop, .Refresh))
+    v.key(.Delete, ui.Mods {}, .Do(.Desktop, .Delete))
+    v.key(.Enter, ui.Mods {}, .Do(.Desktop, .Open))
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Do(.Desktop, .Copy))
+    v.key(.Char { ch: 'x' }, ui.Mods { cmd: true }, .Do(.Desktop, .Cut))
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Do(.Desktop, .Paste))
+    v.stack("desktop", ui.Box { h: .Fill, style: back }) { mut v =>
+        if !s.wallpaper.is_none() {
+            v.image("wallpaper", ui.Size { w: sw, h: sh }, s.wallpaper)
+        }
+        let rows = desk_rows(s)
+        let columns = (s.desk.len() + rows - 1) / rows
+        v.row("icons", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 48.0 } }) { mut v =>
+            for c in 0..columns {
+                v.col("column-${c}", ui.Box { w: .Fixed(CELL_W), gap: 4.0 }) { mut v =>
+                    for r in 0..rows {
+                        let i = c * rows + r
+                        if i >= s.desk.len() { break }
+                        desktop_cell(s, mut v, p, i)
+                    }
+                }
+            }
+        }
+        if !s.notice.is_empty() {
+            let toast = card_style(mut v, p, 8.0)
+            v.col("toast", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 60.0 } }) { mut v =>
+                v.text_box("notice", s.notice, .Hug, .Fixed(40.0), toast)
+            }
+        }
+    }
+    v.on_input({ move ev => match ev.kind {
+        .Down { button: .Right, .. } => .Send(.OpenMenu(.Desktop, MenuReq {
+            kind: .Desktop, index: 0, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y,
+        }))
+        .Down { button: .Left, .. } => .Send(.DesktopBlank)
+        _ => .Pass
+    } })
+}
+
+priv fn desktop_cell(s: State, mut v: ui.View<Msg>, p: Palette, i: u64) {
+    let item = s.desk[i]
+    let chosen = s.desk_sel == i
+    let look = v.style(ui.Style {
+        bg: .Some(if chosen { rgba(255, 255, 255, 0.18) } else { none_color() }),
+        hover_bg: .Some(rgba(255, 255, 255, 0.11)),
+        border_w: 1.0, border: .Some(if chosen { rgba(255, 255, 255, 0.28) } else { none_color() }),
+        radius: 4.0,
+    })
+    // Label selalu putih dengan bayangan, apa pun temanya, seperti di Windows.
+    let label = v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Center) })
+    let shade = v.style(ui.Style { color: .Some(rgba(0, 0, 0, 0.75)), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Center) })
+    v.col("cell-${i}", ui.Box { w: .Fixed(CELL_W), h: .Fixed(CELL_H), align: .Center, gap: 4.0, pad: ui.Insets { left: 2.0, top: 6.0, right: 2.0, bottom: 2.0 }, style: look }) { mut v =>
+        draw_icon(mut v, s, .Desktop, "icon", item.icon, 44.0)
+        if s.desk_renaming == i {
+            let field = card_style(mut v, p, 2.0)
+            v.text_field("rename", "Nama baru", s.rename, ui.FieldSpec { w: .Fixed(80.0), h: .Fixed(24.0), style: field }, rename_changed)
+            v.on_key(.Enter, ui.Mods {}, .RenameApply)
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+        } else {
+            let lines = label_lines(item.name, 13)
+            for n in 0..lines.len() {
+                v.stack("line-${n}", ui.Box { w: .Fixed(80.0), h: .Fixed(15.0) }) { mut v =>
+                    v.col("shadow", ui.Box { w: .Fill, pad: ui.Insets { left: 1.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.text_box("s", lines[n], .Fill, .Fixed(15.0), shade)
+                    }
+                    v.text_box("t", lines[n], .Fill, .Fixed(15.0), label)
+                }
+            }
+        }
+    }
+    if s.desk_renaming != i {
+        v.on_input({ move ev => match ev.kind {
+            .Down { button: .Right, .. } => .Send(.OpenMenu(.Desktop, MenuReq {
+                kind: .DeskItem, index: i, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y,
+            }))
+            .Down { button: .Left, clicks } => .Send(if clicks >= 2 { .DesktopOpen(i) } else { .DesktopSelect(i) })
+            _ => .Pass
+        } })
+    }
+}
+
+/// Maksimum dua baris label, dipotong di spasi bila bisa.
+priv fn label_lines(name: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if name.len() <= width {
+        out.push(name.clone())
+        return out
+    }
+    let cut = name.floor_char_boundary(width)
+    let head = name[0..cut].clone()
+    let at = cut
+    let spaces = head.split(" ")
+    if spaces.len() > 1 {
+        let last = spaces[spaces.len() - 1].len()
+        if last + 1 < cut { at = cut - last - 1 }
+    }
+    out.push(name[0..at].clone())
+    let rest = if at < name.len() && name[at..name.len()].starts_with(" ") { at + 1 } else { at }
+    out.push(elide(name[rest..name.len()].clone(), width))
+    out
+}

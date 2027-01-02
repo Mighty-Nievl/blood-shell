@@ -1,0 +1,277 @@
+/// Flyout selain Start: Pengaturan cepat, kalender, Task View, dan Widget.
+namespace blood_shell
+
+priv fn draw_flyout(s: State, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Escape)
+    match s.flyout {
+        .Closed => {}
+        .Start => draw_start(s, mut v)
+        .Quick => draw_quick(s, mut v)
+        .Calendar => draw_calendar(s, mut v)
+        .TaskView => draw_taskview(s, mut v)
+        .Widgets => draw_widgets(s, mut v)
+    }
+}
+
+priv fn quick_tile(mut v: ui.View<Msg>, p: Palette, key: str, icon: Glyph, label: str, on: bool, move msg: Msg) {
+    let face = v.style(ui.Style {
+        bg: .Some(if on { p.accent } else { p.card }),
+        hover_bg: .Some(if on { p.accent } else { p.selected }),
+        radius: 4.0, border_w: 1.0, border: .Some(p.stroke),
+    })
+    let caption = centered_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    v.col(key, ui.Box { w: .Fixed(104.0), align: .Center, gap: 6.0 }) { mut v =>
+        v.col("face", ui.Box { w: .Fixed(96.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: face }) { mut v =>
+            glyph(mut v, "g", icon, 18.0, if on { p.on_accent } else { p.text })
+        }
+        v.on_click(move msg)
+        v.text_box("caption", label, .Fixed(104.0), .Fixed(16.0), caption)
+    }
+}
+
+priv fn draw_quick(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_fly, 8.0)
+    let quiet = flat_style(mut v, p, 4.0)
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let dim = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    let band = v.style(ui.Style { bg: .Some(if s.dark { rgba(0, 0, 0, 0.22) } else { rgba(0, 0, 0, 0.04) }) })
+    let (_x, _y, w, _h) = flyout_rect(s)
+    let level = if s.status.volume < 0 { 0 } else { s.status.volume }
+    v.col("quick", ui.Box { h: .Fill, style: surface }) { mut v =>
+        v.col("tiles", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.row("row-a", ui.Box { gap: 10.0 }) { mut v =>
+                quick_tile(mut v, p, "net", .Wifi, "Jaringan", s.status.online, .OpenUri("ms-settings:network-wifi"))
+                quick_tile(mut v, p, "bt", .Bluetooth, "Bluetooth", false, .OpenUri("ms-settings:bluetooth"))
+                quick_tile(mut v, p, "plane", .Plane, "Mode pesawat", false, .OpenUri("ms-settings:network-airplanemode"))
+            }
+            v.row("row-b", ui.Box { gap: 10.0 }) { mut v =>
+                quick_tile(mut v, p, "saver", .Leaf, "Hemat baterai", false, .OpenUri("ms-settings:batterysaver"))
+                quick_tile(mut v, p, "theme", .Moon, "Mode gelap", s.dark, .ToggleTheme)
+                quick_tile(mut v, p, "access", .Access, "Aksesibilitas", false, .OpenUri("ms-settings:easeofaccess"))
+            }
+        }
+        v.row("volume", ui.Box { h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.col("mute", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                v.on_click(.ToggleMute)
+                glyph(mut v, "g", if s.status.muted || level == 0 { .Muted } else { .Sound }, 18.0, p.text)
+            }
+            if s.status.volume < 0 {
+                v.text("none", "Perangkat audio tidak terbaca", dim)
+            } else {
+                volume_slider(s, mut v, p, w - 28.0 - 32.0 - 10.0 - 40.0, level)
+                v.text_box("pct", "${level}", .Fixed(30.0), .Fixed(16.0), dim)
+            }
+        }
+        v.row("bright", ui.Box { h: .Fixed(40.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.col("sun", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                glyph(mut v, "g", .Display, 18.0, p.text)
+            }
+            v.button_box("open", "Kecerahan dan tampilan", .Hug, .Fixed(28.0), quiet, .OpenUri("ms-settings:display"))
+        }
+        v.col("fill", ui.Box { h: .Fill }) { mut _v => }
+        v.row("foot", ui.Box { h: .Fixed(48.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(14.0, 0.0), style: band }) { mut v =>
+            v.text("battery", if s.status.battery >= 0 { "Baterai ${s.status.battery}%${if s.status.ac { " (mengisi)" } else { "" }}" } else { "Daya AC" }, ink)
+            v.col("gear", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                v.on_click(.OpenUri("ms-settings:"))
+                glyph(mut v, "g", .Gear, 18.0, p.text)
+            }
+        }
+    }
+}
+
+priv fn volume_at(ev: ui.InputEvent) -> i64 {
+    if !(ev.rect.w > 14.0) { return 0 }
+    let part = (ev.x - 7.0) / (ev.rect.w - 14.0)
+    if !(part > 0.0) { 0 }
+    else if part >= 1.0 { 100 }
+    else { (part * 100.0 + 0.5).to_i64() }
+}
+
+priv fn volume_slider(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, level: i64) {
+    let part = level.to_f32() / 100.0
+    let accent = p.accent
+    let rest = p.text2
+    let knob = if s.dark { rgb(69, 69, 69) } else { rgb(255, 255, 255) }
+    v.col("slider", ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
+        v.canvas("track", ui.Size { w: width, h: 28.0 }) { mut c, _t =>
+            let left: f32 = 7.0
+            let span = width - 14.0
+            let x = left + span * part
+            c.line(ui.canvas.Pt.new(left, 14.0), ui.canvas.Pt.new(left + span, 14.0), ui.canvas.StrokeStyle { width: 4.0, ink: rest })
+            c.line(ui.canvas.Pt.new(left, 14.0), ui.canvas.Pt.new(x, 14.0), ui.canvas.StrokeStyle { width: 4.0, ink: accent })
+            // Gagang: cincin gelap dengan inti aksen, seperti slider Fluent.
+            c.arc(ui.canvas.Pt.new(x, 14.0), 5.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 6.0, ink: knob })
+            c.arc(ui.canvas.Pt.new(x, 14.0), 2.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 5.0, ink: accent })
+        }
+    }
+    let dragging = s.vol_drag
+    v.on_input({ move ev => match ev.kind {
+        .Down { button: .Left, .. } => .Send(.VolumeStart(volume_at(ev)))
+        .Move => if dragging { .Send(.VolumeTo(volume_at(ev))) } else { .Pass }
+        .Up { .. } => .Send(.VolumeEnd)
+        .Cancel => .Send(.VolumeEnd)
+        _ => .Pass
+    } })
+}
+
+priv fn month_name(month: i64) -> str {
+    let names = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"].to_vec()
+    if month >= 1 && month <= 12 { names[(month - 1).to_u64()].clone() } else { "" }
+}
+
+/// 0 = Minggu. 1 Januari 1970 adalah Kamis.
+priv fn weekday(days: i64) -> i64 { (days + 4) % 7 }
+
+priv fn weekday_name(day: i64) -> str {
+    let names = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"].to_vec()
+    if day >= 0 && day < 7 { names[day.to_u64()].clone() } else { "" }
+}
+
+/// (tahun, bulan, hari) hari ini dari "YYYY-MM-DD"; (0, 0, 0) bila tidak diketahui.
+priv fn today(iso: str) -> (i64, i64, i64) {
+    let parts = iso.split("-")
+    if parts.len() != 3 { return (0, 0, 0) }
+    (std.num.parse_i64(parts[0]) ?? 0, std.num.parse_i64(parts[1]) ?? 0, std.num.parse_i64(parts[2]) ?? 0)
+}
+
+priv fn draw_calendar(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_fly, 8.0)
+    let quiet = flat_style(mut v, p, 4.0)
+    let head = text_style(mut v, p.text, 13.0, ui.FACE_SEMIBOLD)
+    let dim = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    let line = v.style(ui.Style { bg: .Some(p.stroke) })
+    let (year, month, day) = today(s.status.date)
+    let known = year > 0 && month >= 1 && month <= 12
+    let base_year = if known { year } else { 2026 }
+    let base_month = if known { month } else { 1 }
+    let index = base_year * 12 + base_month - 1 + s.cal_shift
+    let shown_year = index / 12
+    let shown_month = index % 12 + 1
+    let first = days_from_civil(shown_year, shown_month, 1)
+    let start = first - weekday(first)
+    v.col("calendar", ui.Box { h: .Fill, style: surface }) { mut v =>
+        v.col("notifications", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.text("title", "Notifikasi", head)
+            v.text("note", "Notifikasi Windows belum ditampilkan di sini.", dim)
+            v.button_box("open", "Pengaturan notifikasi", .Hug, .Fixed(28.0), quiet, .OpenUri("ms-settings:notifications"))
+        }
+        v.col("sep", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+        v.col("month", ui.Box { gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            let full = if known {
+                "${weekday_name(weekday(days_from_civil(year, month, day)))}, ${day} ${month_name(month)}"
+            } else { "Tanggal tidak diketahui" }
+            v.text("today", full, head)
+            v.row("nav", ui.Box { h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                v.button_box("label", "${month_name(shown_month)} ${shown_year}", .Hug, .Fixed(28.0), quiet, .CalShift(0))
+                v.space()
+                v.col("prev", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                    v.on_click(.CalShift(-1))
+                    glyph(mut v, "g", .Up, 14.0, p.text)
+                }
+                v.col("next", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                    v.on_click(.CalShift(1))
+                    glyph(mut v, "g", .Down, 14.0, p.text)
+                }
+            }
+            v.row("names", ui.Box { h: .Fixed(24.0) }) { mut v =>
+                let bold = centered_style(mut v, p.text, 12.0, ui.FACE_SEMIBOLD)
+                let names = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"].to_vec()
+                for i in 0..7u64 { v.text_box("n-${i}", names[i], .Fixed(44.0), .Fixed(18.0), bold) }
+            }
+            let normal = centered_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+            let faded = centered_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+            let chosen = centered_style(mut v, p.on_accent, 12.0, ui.FACE_SEMIBOLD)
+            let ring = v.style(ui.Style { bg: .Some(p.accent), radius: 15.0 })
+            for week in 0..6i64 {
+                v.row("week-${week}", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
+                    for d in 0..7i64 {
+                        let (y, m, date) = civil_from_days(start + week * 7 + d)
+                        let now = known && y == year && m == month && date == day
+                        v.col("d-${d}", ui.Box { w: .Fixed(44.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                            v.col("dot", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: if now { ring } else { ui.StyleId.none() } }) { mut v =>
+                                v.text_box("t", "${date}", .Fixed(30.0), .Fixed(16.0), if now { chosen } else if m == shown_month { normal } else { faded })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_taskview(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_fly, 8.0)
+    let quiet = flat_style(mut v, p, 4.0)
+    let card = card_style(mut v, p, 8.0)
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let head = text_style(mut v, p.text, 14.0, ui.FACE_SEMIBOLD)
+    let dim = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    let (_x, _y, w, h) = flyout_rect(s)
+    let columns = if ((w - 32.0) / 232.0).to_u64() == 0 { 1 } else { ((w - 32.0) / 232.0).to_u64() }
+    v.col("taskview", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(20.0), style: surface }) { mut v =>
+        v.text("title", "Task View", head)
+        if s.windows.is_empty() {
+            v.text("none", "Tidak ada jendela terbuka.", dim)
+        }
+        v.scroll("cards", ui.Box { h: .Fixed(h - 110.0), gap: 12.0 }) { mut v =>
+            let rows = (s.windows.len() + columns - 1) / columns
+            for r in 0..rows {
+                v.row("row-${r}", ui.Box { h: .Fixed(140.0), gap: 12.0 }) { mut v =>
+                    for c in 0..columns {
+                        let i = r * columns + c
+                        if i >= s.windows.len() { break }
+                        let w_info = s.windows[i]
+                        v.col("card-${c}", ui.Box { w: .Fixed(220.0), h: .Fixed(140.0), gap: 8.0, style: card }) { mut v =>
+                            v.row("bar", ui.Box { h: .Fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+                                v.text("title", elide(w_info.title, 24), ink)
+                                v.space()
+                                v.col("close", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                                    v.on_click(.CloseHwnd(w_info.handle))
+                                    glyph(mut v, "g", .Close, 12.0, p.text)
+                                }
+                            }
+                            v.col("art", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                draw_icon(mut v, s, .Flyout, "icon", w_info.exe, 48.0)
+                            }
+                        }
+                        v.on_click(.Activate(w_info.handle))
+                    }
+                }
+            }
+        }
+        v.text("desktops", "Pratinjau jendela dan desktop virtual belum tersedia.", dim)
+    }
+}
+
+priv fn draw_widgets(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_fly, 8.0)
+    let card = card_style(mut v, p, 8.0)
+    let clock = text_style(mut v, p.text, 40.0, ui.FACE_SEMIBOLD)
+    let head = text_style(mut v, p.text, 14.0, ui.FACE_SEMIBOLD)
+    let dim = text_style(mut v, p.text2, 12.0, ui.FACE_REGULAR)
+    let (year, month, day) = today(s.status.date)
+    v.col("widgets", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(20.0), style: surface }) { mut v =>
+        v.text("time", s.status.time, clock)
+        if year > 0 {
+            v.text("date", "${weekday_name(weekday(days_from_civil(year, month, day)))}, ${day} ${month_name(month)} ${year}", head)
+        }
+        v.col("battery", ui.Box { h: .Fixed(72.0), gap: 6.0, style: card }) { mut v =>
+            v.text("t", "Daya", head)
+            v.text("v", if s.status.battery >= 0 { "Baterai ${s.status.battery}%" } else { "Terhubung ke listrik" }, dim)
+        }
+        v.col("weather", ui.Box { h: .Fixed(72.0), gap: 6.0, style: card }) { mut v =>
+            v.text("t", "Cuaca", head)
+            v.text("v", "Buka prakiraan di browser", dim)
+        }
+        v.on_click(.OpenUri("https://www.msn.com/weather"))
+        v.col("news", ui.Box { h: .Fixed(72.0), gap: 6.0, style: card }) { mut v =>
+            v.text("t", "Berita utama", head)
+            v.text("v", "Buka berita di browser", dim)
+        }
+        v.on_click(.OpenUri("https://www.msn.com/news"))
+    }
+}

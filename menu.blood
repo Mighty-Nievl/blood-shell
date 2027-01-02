@@ -1,0 +1,261 @@
+/// Context menu mengambang di titik kursor, dalam window-nya sendiri sehingga
+/// tidak pernah menggeser atau terpotong oleh taskbar.
+namespace blood_shell
+
+const MENU_W: f32 = 288.0
+
+priv struct MenuItem {
+    label: str = ""
+    icon: Glyph = .None
+    action: Action = .Refresh
+    hint: str = ""
+    /// Garis pemisah di atas item ini.
+    split: bool = false
+}
+
+priv fn item(label: str, icon: Glyph, action: Action, hint: str = "", split: bool = false) -> MenuItem {
+    MenuItem { label: label.clone(), icon, action, hint: hint.clone(), split }
+}
+
+/// Baris ikon di atas menu berkas (Potong, Salin, Tempel, Ganti nama, Hapus).
+priv fn menu_strip(s: State) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let kind = s.menu.kind
+    let file = kind == .FileItem || (kind == .DeskItem && s.menu.index != 0)
+    if !file { return out }
+    out.push(.Cut)
+    out.push(.Copy)
+    let is_dir = if kind == .FileItem { s.menu.index < s.entries.len() && s.entries[s.menu.index].is_dir }
+        else { s.menu.index < s.desk.len() && s.desk[s.menu.index].is_dir }
+    if is_dir { out.push(.Paste) }
+    out.push(.Rename)
+    out.push(.Delete)
+    out
+}
+
+priv fn runnable(path: str) -> bool {
+    let n = lower(path)
+    n.ends_with(".exe") || n.ends_with(".lnk") || n.ends_with(".bat") || n.ends_with(".cmd") || n.ends_with(".msi")
+}
+
+priv fn menu_items(s: State) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    let index = s.menu.index
+    match s.menu.kind {
+        .Closed => {}
+        .Desktop => {
+            out.push(item("Segarkan", .Refresh, .Refresh, "F5"))
+            out.push(item("Tempel", .Paste, .Paste, "Ctrl+V"))
+            out.push(item("Folder baru", .Plus, .NewFolder))
+            out.push(item("Pengaturan tampilan", .Display, .Display, "", true))
+            out.push(item("Personalisasi", .Eye, .Personalize))
+            out.push(item("Buka di Terminal", .Terminal, .Terminal, "", true))
+        }
+        .DeskItem => {
+            out.push(item("Buka", .Open, .Open, "Enter"))
+            if index > 0 && index < s.desk.len() {
+                if runnable(s.desk[index].path) { out.push(item("Jalankan sebagai administrator", .Lock, .RunAdmin)) }
+                out.push(item("Buka lokasi file", .Right, .OpenLocation))
+                out.push(item("Salin sebagai jalur", .Copy, .CopyPath, "", true))
+                if s.desk[index].is_dir { out.push(item("Buka di Terminal", .Terminal, .Terminal)) }
+                out.push(item("Properti", .Info, .Properties, "Alt+Enter"))
+            }
+        }
+        .FileItem => {
+            out.push(item("Buka", .Open, .Open, "Enter"))
+            if index < s.entries.len() {
+                if runnable(s.entries[index].path) { out.push(item("Jalankan sebagai administrator", .Lock, .RunAdmin)) }
+                out.push(item("Salin sebagai jalur", .Copy, .CopyPath, "", true))
+                if s.entries[index].is_dir { out.push(item("Buka di Terminal", .Terminal, .Terminal)) }
+                out.push(item("Properti", .Info, .Properties, "Alt+Enter"))
+            }
+        }
+        .FolderBlank => {
+            out.push(item("Segarkan", .Refresh, .Refresh, "F5"))
+            out.push(item("Tempel", .Paste, .Paste, "Ctrl+V"))
+            out.push(item("Folder baru", .Plus, .NewFolder, "Ctrl+Shift+N"))
+            out.push(item(if s.show_hidden { "Sembunyikan item tersembunyi" } else { "Tampilkan item tersembunyi" }, .Eye, .ToggleHidden, "", true))
+            out.push(item("Buka di Terminal", .Terminal, .Terminal, "", true))
+            out.push(item("Properti", .Info, .Properties))
+        }
+        .Sort => {
+            out.push(item("Nama", if s.sort_key == 0 { .Check } else { .None }, .SortName))
+            out.push(item("Tanggal diubah", if s.sort_key == 1 { .Check } else { .None }, .SortDate))
+            out.push(item("Jenis", if s.sort_key == 2 { .Check } else { .None }, .SortKind))
+            out.push(item("Ukuran", if s.sort_key == 3 { .Check } else { .None }, .SortSize))
+        }
+        .StartApp => {
+            if index < s.apps.len() {
+                let name = s.apps[index].name.clone()
+                out.push(item("Buka", .Open, .Open))
+                if runnable(s.apps[index].path) { out.push(item("Jalankan sebagai administrator", .Lock, .RunAdmin)) }
+                out.push(item(if has_name(s.pinned, name) { "Lepas dari Start" } else { "Sematkan ke Start" }, .Pin, .PinStart, "", true))
+                out.push(item(if has_name(s.bar_pins, name) { "Lepas dari taskbar" } else { "Sematkan ke taskbar" }, .Pin, .PinBar))
+                if runnable(s.apps[index].path) { out.push(item("Buka lokasi file", .Right, .OpenLocation, "", true)) }
+            }
+        }
+        .BarItem => {
+            let groups = task_groups(s)
+            if index < groups.len() {
+                let group = groups[index]
+                out.push(item(group.label, .Open, .NewWindow))
+                let name = bar_app_name(s, index)
+                if !name.is_empty() {
+                    out.push(item(if has_name(s.bar_pins, name) { "Lepas dari taskbar" } else { "Sematkan ke taskbar" }, .Pin, .PinBar))
+                }
+                if !group.handles.is_empty() {
+                    out.push(item(if group.handles.len() > 1 { "Tutup semua jendela" } else { "Tutup jendela" }, .Close, .CloseWindows, "", true))
+                }
+            }
+        }
+        .StartX => {
+            out.push(item("Aplikasi terinstal", .None, .Apps))
+            out.push(item("Opsi daya", .None, .Power))
+            out.push(item("Device Manager", .None, .Devices))
+            out.push(item("Koneksi jaringan", .None, .Network))
+            out.push(item("Sistem", .None, .SystemInfo))
+            out.push(item("Terminal", .Terminal, .Terminal, "", true))
+            out.push(item("Task Manager", .None, .TaskManager))
+            out.push(item("Pengaturan", .Gear, .Settings))
+            out.push(item("Penjelajah Berkas", .None, .Explorer))
+            out.push(item("Cari", .Search, .Search))
+            out.push(item("Keluar akun", .SignOut, .SignOut, "", true))
+            out.push(item("Tidur", .Moon, .Sleep))
+            out.push(item("Matikan", .Power, .Shutdown))
+            out.push(item("Mulai ulang", .Restart, .Restart))
+            out.push(item("Tampilkan desktop", .Display, .ShowDesktop, "Win+D", true))
+            out.push(item("Nyalakan Explorer Windows", .None, .RestoreExplorer))
+            out.push(item("Periksa update Blood Shell", .None, .Update))
+            out.push(item("Tutup Blood Shell", .Close, .Quit))
+        }
+    }
+    out
+}
+
+priv fn menu_size(s: State) -> (f32, f32) {
+    let items = menu_items(s)
+    let strip = menu_strip(s)
+    let h: f32 = 10.0
+    if !strip.is_empty() { h += 46.0 + 9.0 }
+    for i in 0..items.len() {
+        h += 30.0
+        if items[i].split && i > 0 { h += 9.0 }
+    }
+    (MENU_W, if h < 40.0 { 40.0 } else { h })
+}
+
+/// Titik kiri-atas window di layar (point), untuk mengubah koordinat lokal klik.
+priv fn window_origin(s: State, win: Win) -> (f32, f32) {
+    let (_sw, sh) = screen(s)
+    match win {
+        .Desktop => (0.0, 0.0)
+        .Taskbar => (0.0, sh - TASKBAR_H)
+        .Flyout => {
+            let (x, y, _w, _h) = flyout_rect(s)
+            (x, y)
+        }
+        .Menu => (s.menu.x, s.menu.y)
+        // Origin Explorer tidak bisa dibaca; di Windows dipakai posisi kursor asli.
+        .Files => (0.0, 0.0)
+    }
+}
+
+priv fn open_menu(mut s: State, win: Win, request: MenuReq) needs { win32.Win32Sys } {
+    let (ox, oy) = window_origin(s, win)
+    let x = ox + request.x
+    let y = oy + request.y
+    // Di Windows, posisi kursor asli lebih akurat daripada tebakan origin window.
+    if s.status.supported {
+        let now = win32.status()
+        let scale = now.dpi / 96.0
+        if now.supported && scale > 0.0 {
+            x = now.cursor_x / scale
+            y = now.cursor_y / scale
+        }
+    }
+    if request.kind == .DeskItem { s.desk_sel = request.index }
+    if request.kind == .FileItem { s.selected = request.index }
+    if request.kind == .Desktop { s.desk_sel = NONE }
+    if request.kind == .FolderBlank { s.selected = NONE }
+    if win != .Flyout && request.kind != .Sort {
+        s.flyout = .Closed
+        s.power_menu = false
+    }
+    s.menu = request
+    let (w, h) = menu_size(s)
+    let (sw, sh) = screen(s)
+    // Membalik ke kiri/atas kalau tidak muat, persis seperti Windows.
+    if x + w > sw { x -= w }
+    if y + h > sh { y -= h }
+    // Menu milik taskbar duduk di atas taskbar, tidak menutupinya.
+    if request.kind == .BarItem || request.kind == .StartX { y = least(y, sh - TASKBAR_H - h - 8.0) }
+    s.menu.x = most(x, 0.0)
+    s.menu.y = most(y, 0.0)
+    s.menu_focused = false
+    s.images_dirty = true
+    s.focus_win = .Some(Win.Menu)
+    s.focus_wait = 2
+}
+
+priv fn strip_glyph(action: Action) -> Glyph {
+    if action == .Cut { .Cut }
+    else if action == .Copy { .Copy }
+    else if action == .Paste { .Paste }
+    else if action == .Rename { .Rename }
+    else { .Trash }
+}
+
+priv fn strip_label(action: Action) -> str {
+    if action == .Cut { "Potong" }
+    else if action == .Copy { "Salin" }
+    else if action == .Paste { "Tempel" }
+    else if action == .Rename { "Ubah nama" }
+    else { "Hapus" }
+}
+
+priv fn draw_menu(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_menu, 8.0)
+    let quiet = flat_style(mut v, p, 4.0)
+    let ink = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let dim = text_style(mut v, p.text2, 11.0, ui.FACE_REGULAR)
+    let tiny = centered_style(mut v, p.text2, 10.0, ui.FACE_REGULAR)
+    let line = v.style(ui.Style { bg: .Some(p.stroke) })
+    let items = menu_items(s)
+    let strip = menu_strip(s)
+    v.key(.Escape, ui.Mods {}, .CloseMenu)
+    v.col("menu", ui.Box { h: .Fill, pad: ui.Insets.all(5.0), style: surface }) { mut v =>
+        if !strip.is_empty() {
+            v.row("strip", ui.Box { h: .Fixed(46.0), gap: 2.0, align: .Center }) { mut v =>
+                for i in 0..strip.len() {
+                    let action = strip[i]
+                    v.col("s-${i}", ui.Box { w: .Fixed(54.0), h: .Fixed(44.0), align: .Center, justify: .Center, gap: 4.0, style: quiet }) { mut v =>
+                        glyph(mut v, "g", strip_glyph(action), 16.0, p.text)
+                        v.text_box("t", strip_label(action), .Fixed(54.0), .Fixed(13.0), tiny)
+                    }
+                    v.on_click(.Run(action))
+                }
+            }
+            v.col("strip-gap", ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                v.col("line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+            }
+        }
+        for i in 0..items.len() {
+            let entry = items[i]
+            if entry.split && i > 0 {
+                v.col("gap-${i}", ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                    v.col("line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+                }
+            }
+            v.row("item-${i}", ui.Box { h: .Fixed(30.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+                v.col("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                    glyph(mut v, "g", entry.icon, 16.0, p.text)
+                }
+                v.text("label", elide(entry.label, 34), ink)
+                v.space()
+                if !entry.hint.is_empty() { v.text("hint", entry.hint, dim) }
+            }
+            v.on_click(.Run(entry.action))
+        }
+    }
+}

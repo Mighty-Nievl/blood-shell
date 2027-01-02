@@ -1,0 +1,131 @@
+/// Taskbar 48 point: widget di kiri, Start/Cari/Task View/aplikasi di tengah,
+/// jaringan-suara-baterai dan jam di kanan, sliver "tampilkan desktop" di ujung.
+namespace blood_shell
+
+const SIDE_W: f32 = 236.0
+
+priv fn menu_at(win: Win, kind: MenuKind, index: u64, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    .Send(.OpenMenu(win, MenuReq { kind, index, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }))
+}
+
+/// "2026-12-31" menjadi "31/12/2026".
+priv fn short_date(iso: str) -> str {
+    let parts = iso.split("-")
+    if parts.len() != 3 { return iso.clone() }
+    "${parts[2]}/${parts[1]}/${parts[0]}"
+}
+
+priv fn draw_taskbar(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let surface = v.style(ui.Style {
+        bg: .Some(if s.glass_bar { p.glass } else { p.solid }), color: .Some(p.text),
+    })
+    let quiet = flat_style(mut v, p, 4.0)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.col("taskbar", ui.Box { h: .Fill, style: surface }) { mut v =>
+        let line = v.style(ui.Style { bg: .Some(p.stroke) })
+        v.col("top-line", ui.Box { h: .Fixed(1.0), style: line }) { mut _v => }
+        v.stack("bar", ui.Box { h: .Fill }) { mut v =>
+            v.row("sides", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                widgets_button(s, mut v, p, quiet)
+                tray(s, mut v, p, quiet)
+            }
+            v.row("center-wrap", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                taskbar_center(s, mut v, p)
+            }
+        }
+    }
+}
+
+priv fn widgets_button(s: State, mut v: ui.View<Msg>, p: Palette, quiet: ui.StyleId) {
+    v.row("widgets", ui.Box { w: .Fixed(SIDE_W), h: .Fixed(47.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("button", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: quiet }) { mut v =>
+            v.on_click(.Toggle(.Widgets))
+            glyph(mut v, "weather", .Sun, 20.0, p.accent)
+            let small = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+            v.text("label", "Widget", small)
+        }
+    }
+}
+
+/// Lebar tengah dihitung dari jumlah tombol supaya benar-benar di tengah layar.
+priv fn taskbar_center(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let (sw, _sh) = screen(s)
+    let groups = task_groups(s)
+    let room = sw - SIDE_W * 2.0 - 44.0 * 2.0 - 180.0
+    let fit = if room > 44.0 { (room / 44.0).to_u64() } else { 1 }
+    let shown = if groups.len() < fit { groups.len() } else { fit }
+    let pill = v.style(ui.Style {
+        bg: .Some(if s.dark { rgba(255, 255, 255, 0.07) } else { rgba(255, 255, 255, 0.85) }),
+        hover_bg: .Some(if s.dark { rgba(255, 255, 255, 0.10) } else { rgb(255, 255, 255) }),
+        color: .Some(p.text2), radius: 18.0, border_w: 1.0, border: .Some(p.stroke),
+    })
+    v.row("center", ui.Box { w: .Hug, h: .Fixed(47.0), align: .Center, gap: 4.0 }) { mut v =>
+        taskbar_button(s, mut v, p, "start", "@start", 24.0, s.flyout == .Start, false, false)
+        v.on_click(.Toggle(.Start))
+        v.on_input({ move ev => match ev.kind {
+            .Down { button: .Right, .. } => menu_at(.Taskbar, .StartX, 0, ev)
+            _ => .Pass
+        } })
+        v.row("search", ui.Box { w: .Fixed(172.0), h: .Fixed(36.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: pill }) { mut v =>
+            v.on_click(.Toggle(.Start))
+            glyph(mut v, "glass", .Search, 16.0, p.text)
+            let dim = text_style(mut v, p.text2, 13.0, ui.FACE_REGULAR)
+            v.text("label", "Cari", dim)
+        }
+        taskbar_button(s, mut v, p, "taskview", "@taskview", 24.0, s.flyout == .TaskView, false, false)
+        v.on_click(.Toggle(.TaskView))
+        for i in 0..shown {
+            let group = groups[i]
+            let source = if group.explorer { "@explorer" }
+                else if group.pinned_app != NONE { s.apps[group.pinned_app].icon.clone() }
+                else { group.exe.clone() }
+            let running = !group.handles.is_empty() || (group.explorer && s.files_open)
+            taskbar_button(s, mut v, p, "app-${i}", source, 24.0, group.active, running, group.active)
+            v.on_click(.TaskClick(i))
+            v.on_input({ move ev => match ev.kind {
+                .Down { button: .Right, .. } => menu_at(.Taskbar, .BarItem, i, ev)
+                _ => .Pass
+            } })
+        }
+    }
+}
+
+priv fn taskbar_button(
+    s: State, mut v: ui.View<Msg>, p: Palette, key: str, source: str, size: f32,
+    lit: bool, running: bool, active: bool,
+) {
+    let look = v.style(ui.Style {
+        bg: .Some(if lit { p.selected } else { none_color() }),
+        hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: 4.0,
+    })
+    let dot = v.style(ui.Style { bg: .Some(if active { p.accent } else { p.text2 }), radius: 1.5 })
+    v.col(key, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, style: look }) { mut v =>
+        v.col("art", ui.Box { w: .Fixed(40.0), h: .Fixed(35.0), align: .Center, justify: .Center }) { mut v =>
+            draw_icon(mut v, s, .Taskbar, "icon", source, size)
+        }
+        if running || active {
+            v.col("mark", ui.Box { w: .Fixed(if active { 16.0 } else { 6.0 }), h: .Fixed(3.0), style: dot }) { mut _v => }
+        }
+    }
+}
+
+priv fn tray(s: State, mut v: ui.View<Msg>, p: Palette, quiet: ui.StyleId) {
+    v.row("tray", ui.Box { w: .Fixed(SIDE_W), h: .Fixed(47.0), align: .Center, justify: .End, gap: 2.0 }) { mut v =>
+        v.row("status", ui.Box { w: .Hug, h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: quiet }) { mut v =>
+            v.on_click(.Toggle(.Quick))
+            glyph(mut v, "net", .Wifi, 16.0, if s.status.online || !s.status.supported { p.text } else { p.text2 })
+            glyph(mut v, "vol", if s.status.muted || s.status.volume == 0 { .Muted } else { .Sound }, 16.0, p.text)
+            if s.status.battery >= 0 { glyph(mut v, "bat", .Battery, 18.0, p.text) }
+        }
+        let right = v.style(ui.Style { color: .Some(p.text), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Right) })
+        v.col("clock", ui.Box { w: .Fixed(84.0), h: .Fixed(40.0), justify: .Center, pad: ui.Insets.xy(6.0, 0.0), style: quiet }) { mut v =>
+            v.on_click(.Toggle(.Calendar))
+            v.text_box("time", s.status.time, .Fixed(72.0), .Fixed(16.0), right)
+            v.text_box("date", short_date(s.status.date), .Fixed(72.0), .Fixed(16.0), right)
+        }
+        let edge = v.style(ui.Style { bg: .Some(none_color()), hover_bg: .Some(p.selected), border_w: 1.0, border: .Some(p.stroke) })
+        v.col("show-desktop", ui.Box { w: .Fixed(6.0), h: .Fixed(47.0), style: edge }) { mut _v => }
+        v.on_click(.Do(.Taskbar, .ShowDesktop))
+    }
+}

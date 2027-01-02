@@ -1,0 +1,278 @@
+/// Start menu Windows 11: kotak cari, Disematkan, Semua apl, Direkomendasikan,
+/// pengguna dan daya di bawah, serta hasil pencarian.
+namespace blood_shell
+
+priv struct SettingLink {
+    label: str = ""
+    uri: str = ""
+}
+
+priv fn setting_links(query: str) -> Vec<SettingLink> {
+    let all: Vec<SettingLink> = []
+    all.push(SettingLink { label: "Tampilan", uri: "ms-settings:display" })
+    all.push(SettingLink { label: "Jaringan dan internet", uri: "ms-settings:network" })
+    all.push(SettingLink { label: "Bluetooth dan perangkat", uri: "ms-settings:bluetooth" })
+    all.push(SettingLink { label: "Suara", uri: "ms-settings:sound" })
+    all.push(SettingLink { label: "Personalisasi", uri: "ms-settings:personalization" })
+    all.push(SettingLink { label: "Aplikasi terinstal", uri: "ms-settings:appsfeatures" })
+    all.push(SettingLink { label: "Daya dan baterai", uri: "ms-settings:powersleep" })
+    all.push(SettingLink { label: "Penyimpanan", uri: "ms-settings:storagesense" })
+    all.push(SettingLink { label: "Waktu dan bahasa", uri: "ms-settings:dateandtime" })
+    all.push(SettingLink { label: "Windows Update", uri: "ms-settings:windowsupdate" })
+    let q = lower(query)
+    let out: Vec<SettingLink> = []
+    for link in all {
+        if out.len() < 3 && lower(link.label).contains(q) {
+            out.push(SettingLink { label: link.label.clone(), uri: link.uri.clone() })
+        }
+    }
+    out
+}
+
+/// Huruf pertama utuh (aman untuk UTF-8).
+priv fn first_char(s: str) -> str {
+    if s.is_empty() { return "" }
+    let n: u64 = 1
+    while n < s.len() && s.floor_char_boundary(n) == 0 { n += 1 }
+    s[0..n].clone()
+}
+
+priv fn start_app_input(mut v: ui.View<Msg>, index: u64) {
+    v.on_input({ move ev => match ev.kind {
+        .Down { button: .Right, .. } => menu_at(.Flyout, .StartApp, index, ev)
+        _ => .Pass
+    } })
+}
+
+priv fn draw_start(s: State, mut v: ui.View<Msg>) {
+    let (_x, _y, w, h) = flyout_rect(s)
+    let p = palette(s.dark)
+    let surface = surface_style(mut v, p, s.glass_fly, 8.0)
+    let field = v.style(ui.Style {
+        bg: .Some(if s.dark { rgba(0, 0, 0, 0.30) } else { rgb(255, 255, 255) }), color: .Some(p.text),
+        radius: 18.0, border_w: 1.0, border: .Some(p.stroke), pad: ui.Insets.xy(16.0, 0.0),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+    })
+    let inner = w - 64.0
+    let body_h = h - 24.0 - 36.0 - 16.0 - 64.0
+    v.col("start", ui.Box { h: .Fill, align: .Center, style: surface }) { mut v =>
+        v.col("top-gap", ui.Box { h: .Fixed(24.0) }) { mut _v => }
+        v.text_field("search", "Cari aplikasi, pengaturan, dan dokumen", s.query, ui.FieldSpec { w: .Fixed(inner), h: .Fixed(36.0), style: field }, search_changed)
+        v.on_key(.Enter, ui.Mods {}, .LaunchTop)
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        v.col("mid-gap", ui.Box { h: .Fixed(16.0) }) { mut _v => }
+        v.stack("body", ui.Box { w: .Fixed(inner), h: .Fixed(body_h) }) { mut v =>
+            if !s.query.value.is_empty() {
+                start_results(s, mut v, p, inner)
+            } else if s.all_apps {
+                start_all_apps(s, mut v, p, inner, body_h)
+            } else {
+                start_home(s, mut v, p, inner, body_h)
+            }
+            if s.power_menu { power_popup(mut v, p, inner, body_h) }
+        }
+        start_footer(s, mut v, p)
+    }
+}
+
+priv fn section_head(mut v: ui.View<Msg>, p: Palette, title: str, button: str, move msg: Msg) {
+    let head = text_style(mut v, p.text, 13.0, ui.FACE_SEMIBOLD)
+    let chip = card_style(mut v, p, 4.0)
+    v.row("head", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
+        v.text("title", title, head)
+        v.space()
+        if !button.is_empty() {
+            v.button_box("more", button, .Hug, .Fixed(26.0), chip, msg)
+        }
+    }
+}
+
+priv fn start_home(s: State, mut v: ui.View<Msg>, p: Palette, inner: f32, body_h: f32) {
+    let tiles = pinned_tiles(s)
+    let quiet = flat_style(mut v, p, 4.0)
+    let name_style = centered_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let tile_w = (inner - 20.0) / 6.0
+    // Layar pendek: 2 baris sematan supaya "Direkomendasikan" tetap terlihat.
+    let max_rows: u64 = if body_h < 470.0 { 2 } else { 3 }
+    let rows = least_u64((tiles.len() + 5) / 6, max_rows)
+    v.col("home", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.col("pinned", ui.Box { gap: 4.0 }) { mut v =>
+            section_head(mut v, p, "Disematkan", "Semua apl  ›", .ToggleAllApps)
+            for r in 0..rows {
+                v.row("tiles-${r}", ui.Box { h: .Fixed(84.0), gap: 4.0 }) { mut v =>
+                    for c in 0..6u64 {
+                        let at = r * 6 + c
+                        if at >= tiles.len() { break }
+                        let index = tiles[at]
+                        v.col("tile-${c}", ui.Box { w: .Fixed(tile_w), h: .Fixed(84.0), align: .Center, justify: .Center, gap: 8.0, style: quiet }) { mut v =>
+                            draw_icon(mut v, s, .Flyout, "icon", s.apps[index].icon, 32.0)
+                            v.text_box("name", elide(s.apps[index].name, 13), .Fixed(tile_w - 4.0), .Fixed(16.0), name_style)
+                        }
+                        v.on_click(.LaunchApp(index))
+                        start_app_input(mut v, index)
+                    }
+                }
+            }
+        }
+        v.col("gap", ui.Box { h: .Fixed(12.0) }) { mut _v => }
+        start_recent(s, mut v, p, inner)
+    }
+}
+
+priv fn least_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+priv fn start_recent(s: State, mut v: ui.View<Msg>, p: Palette, inner: f32) {
+    let quiet = flat_style(mut v, p, 4.0)
+    let name_style = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let dim = text_style(mut v, p.text2, 11.0, ui.FACE_REGULAR)
+    let found: Vec<u64> = []
+    for name in s.recent {
+        if find_app(s.apps, name) is .Some(i) && found.len() < 6 { found.push(i) }
+    }
+    v.col("recommended", ui.Box { gap: 4.0 }) { mut v =>
+        section_head(mut v, p, "Direkomendasikan", "", .ToggleAllApps)
+        if found.is_empty() {
+            v.text("empty", "Aplikasi yang baru dibuka akan muncul di sini.", dim)
+        }
+        let rows = (found.len() + 1) / 2
+        for r in 0..rows {
+            v.row("recent-${r}", ui.Box { h: .Fixed(46.0), gap: 8.0 }) { mut v =>
+                for c in 0..2u64 {
+                    let at = r * 2 + c
+                    if at >= found.len() { break }
+                    let index = found[at]
+                    v.row("item-${c}", ui.Box { w: .Fixed((inner - 8.0) / 2.0), h: .Fixed(46.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+                        draw_icon(mut v, s, .Flyout, "icon", s.apps[index].icon, 28.0)
+                        v.col("text", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("name", elide(s.apps[index].name, 30), name_style)
+                            v.text("when", "Baru dibuka", dim)
+                        }
+                    }
+                    v.on_click(.LaunchApp(index))
+                    start_app_input(mut v, index)
+                }
+            }
+        }
+    }
+}
+
+priv fn start_all_apps(s: State, mut v: ui.View<Msg>, p: Palette, inner: f32, body_h: f32) {
+    let quiet = flat_style(mut v, p, 4.0)
+    let name_style = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let letter_style = text_style(mut v, p.accent, 13.0, ui.FACE_SEMIBOLD)
+    v.col("all", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        section_head(mut v, p, "Semua apl", "‹  Kembali", .ToggleAllApps)
+        v.scroll("list", ui.Box { w: .Fixed(inner), h: .Fixed(body_h - 40.0), gap: 2.0 }) { mut v =>
+            let last = ""
+            for i in 0..s.apps.len() {
+                let name = s.apps[i].name.clone()
+                let first = lower(first_char(name))
+                if first != last {
+                    v.text_box("letter-${i}", std.text.ascii_upper_str(first), .Fill, .Fixed(28.0), letter_style)
+                    last = first
+                }
+                v.row("app-${i}", ui.Box { h: .Fixed(40.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+                    draw_icon(mut v, s, .Flyout, "icon", s.apps[i].icon, 24.0)
+                    v.text("name", name, name_style)
+                }
+                v.on_click(.LaunchApp(i))
+                start_app_input(mut v, i)
+            }
+        }
+    }
+}
+
+priv fn start_results(s: State, mut v: ui.View<Msg>, p: Palette, inner: f32) {
+    let quiet = flat_style(mut v, p, 4.0)
+    let best = v.style(ui.Style { bg: .Some(p.selected), hover_bg: .Some(p.hover), radius: 4.0 })
+    let name_style = text_style(mut v, p.text, 13.0, ui.FACE_REGULAR)
+    let head = text_style(mut v, p.text2, 12.0, ui.FACE_SEMIBOLD)
+    let found = matching_apps(s, s.query.value, 6)
+    let links = setting_links(s.query.value)
+    v.col("results", ui.Box { w: .Fixed(inner), h: .Fill, gap: 2.0 }) { mut v =>
+        if found.is_empty() && links.is_empty() && s.hits.is_empty() {
+            v.text("none", "Tidak ada hasil untuk \"${s.query.value}\".", head)
+        }
+        if !found.is_empty() {
+            v.text_box("apps-head", "Kecocokan terbaik", .Fill, .Fixed(24.0), head)
+            for k in 0..found.len() {
+                let i = found[k]
+                v.row("app-${k}", ui.Box { h: .Fixed(if k == 0 { 52.0 } else { 36.0 }), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: if k == 0 { best } else { quiet } }) { mut v =>
+                    draw_icon(mut v, s, .Flyout, "icon", s.apps[i].icon, if k == 0 { 32.0 } else { 22.0 })
+                    v.text("name", s.apps[i].name, name_style)
+                }
+                v.on_click(.LaunchApp(i))
+                start_app_input(mut v, i)
+            }
+        }
+        if !links.is_empty() {
+            v.text_box("set-head", "Pengaturan", .Fill, .Fixed(24.0), head)
+            for k in 0..links.len() {
+                v.row("set-${k}", ui.Box { h: .Fixed(32.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+                    glyph(mut v, "gear", .Gear, 18.0, p.text)
+                    v.text("name", links[k].label, name_style)
+                }
+                v.on_click(.OpenUri(links[k].uri.clone()))
+            }
+        }
+        if !s.hits.is_empty() {
+            v.text_box("file-head", "Berkas", .Fill, .Fixed(24.0), head)
+            for k in 0..s.hits.len() {
+                v.row("hit-${k}", ui.Box { h: .Fixed(32.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+                    draw_icon(mut v, s, .Flyout, "icon", s.hits[k].icon, 20.0)
+                    v.text("name", elide(s.hits[k].name, 60), name_style)
+                }
+                v.on_click(.OpenHit(k))
+            }
+        }
+    }
+}
+
+priv fn power_popup(mut v: ui.View<Msg>, p: Palette, inner: f32, body_h: f32) {
+    let sheet = v.style(ui.Style {
+        bg: .Some(p.layer), radius: 8.0, border_w: 1.0, border: .Some(p.stroke),
+        shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.35,
+    })
+    v.col("power-wrap", ui.Box { w: .Fixed(inner), h: .Fixed(body_h), align: .End, justify: .End }) { mut v =>
+        v.col("power-menu", ui.Box { w: .Fixed(200.0), gap: 2.0, pad: ui.Insets.all(4.0), style: sheet }) { mut v =>
+            power_row(mut v, p, "lock", .Lock, "Kunci", .Do(.Flyout, .Lock))
+            power_row(mut v, p, "sleep", .Moon, "Tidur", .Do(.Flyout, .Sleep))
+            power_row(mut v, p, "off", .Power, "Matikan", .Do(.Flyout, .Shutdown))
+            power_row(mut v, p, "restart", .Restart, "Mulai ulang", .Do(.Flyout, .Restart))
+            power_row(mut v, p, "signout", .SignOut, "Keluar akun", .Do(.Flyout, .SignOut))
+            power_row(mut v, p, "quit", .Close, "Tutup Blood Shell", .Do(.Flyout, .Quit))
+        }
+    }
+}
+
+priv fn power_row(mut v: ui.View<Msg>, p: Palette, key: str, icon: Glyph, label: str, move msg: Msg) {
+    let quiet = flat_style(mut v, p, 4.0)
+    let ink = text_style(mut v, p.text, 13.0, ui.FACE_REGULAR)
+    v.row(key, ui.Box { h: .Fixed(34.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0), style: quiet }) { mut v =>
+        glyph(mut v, "g", icon, 16.0, p.text)
+        v.text("t", label, ink)
+    }
+    v.on_click(move msg)
+}
+
+priv fn start_footer(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let band = v.style(ui.Style { bg: .Some(if s.dark { rgba(0, 0, 0, 0.22) } else { rgba(0, 0, 0, 0.04) }) })
+    let quiet = flat_style(mut v, p, 4.0)
+    let name_style = text_style(mut v, p.text, 12.0, ui.FACE_REGULAR)
+    let avatar = v.style(ui.Style { bg: .Some(p.accent), radius: 16.0 })
+    let initial = centered_style(mut v, p.on_accent, 14.0, ui.FACE_SEMIBOLD)
+    let letter = std.text.ascii_upper_str(first_char(s.user))
+    v.row("footer", ui.Box { h: .Fixed(64.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(48.0, 0.0), style: band }) { mut v =>
+        v.row("user", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: quiet }) { mut v =>
+            v.col("avatar", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: avatar }) { mut v =>
+                v.text_box("letter", letter, .Fixed(32.0), .Fixed(18.0), initial)
+            }
+            v.text("name", s.user, name_style)
+        }
+        v.on_click(.OpenUri("ms-settings:yourinfo"))
+        v.col("power", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
+            v.on_click(.TogglePower)
+            glyph(mut v, "g", .Power, 18.0, p.text)
+        }
+    }
+}
